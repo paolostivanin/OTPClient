@@ -5,6 +5,7 @@
 #include "export-dialog.h"
 #include "import-export.h"
 #include "../otpclient-application.h"
+#include "../password-strength-widget.h"
 
 struct _ExportDialog
 {
@@ -17,6 +18,9 @@ struct _ExportDialog
     GtkWidget *format_combo;
     GtkWidget *password_row;
     GtkWidget *password_confirm_row;
+    /* Meter and generator for the encrypted formats. Warn only: unlike the
+     * database password, a weak export password is not confirmed. */
+    GtkWidget *strength_widget;
     GtkWidget *export_button;
     GtkWidget *error_label;
     GtkWidget *plain_warning;
@@ -170,6 +174,13 @@ on_format_changed (AdwComboRow  *combo_row,
                                 selected == EXPORT_FMT_TWOFAS_ENC);
     gtk_widget_set_visible (self->password_row, needs_password);
     gtk_widget_set_visible (self->password_confirm_row, needs_password);
+    if (self->strength_widget != NULL)
+        gtk_widget_set_visible (self->strength_widget, needs_password);
+    /* A plain export never reads the password, so it is dropped rather than
+     * left hidden in the rows. Clearing the row also wipes and hides a
+     * generated value on display. */
+    if (!needs_password)
+        wipe_password_rows (self);
     adw_banner_set_revealed (ADW_BANNER (self->plain_warning), is_plain);
     on_password_changed (NULL, self);
 }
@@ -236,6 +247,7 @@ export_tokens_done (GObject *source, GAsyncResult *result, gpointer user_data)
     gtk_widget_set_sensitive (self->format_combo, TRUE);
     gtk_widget_set_sensitive (self->password_row, TRUE);
     gtk_widget_set_sensitive (self->password_confirm_row, TRUE);
+    gtk_widget_set_sensitive (self->strength_widget, TRUE);
     gtk_button_set_label (GTK_BUTTON (self->export_button), _("Export"));
     gtk_widget_set_sensitive (self->export_button, TRUE);
     if (sensitive_dialog_is_closed (ADW_DIALOG (self)))
@@ -373,6 +385,7 @@ on_file_dialog_save_complete (GObject      *source,
     gtk_widget_set_sensitive (self->format_combo, FALSE);
     gtk_widget_set_sensitive (self->password_row, FALSE);
     gtk_widget_set_sensitive (self->password_confirm_row, FALSE);
+    gtk_widget_set_sensitive (self->strength_widget, FALSE);
     gtk_button_set_label (GTK_BUTTON (self->export_button), _("Exporting…"));
     gtk_widget_set_sensitive (self->export_button, FALSE);
     gtk_widget_set_visible (self->error_label, FALSE);
@@ -455,7 +468,7 @@ export_dialog_new_selected (DatabaseData *db_data,
     ExportDialog *self = g_object_new (EXPORT_TYPE_DIALOG,
                                        "title", _("Export Selected Tokens"),
                                        "content-width", 440,
-                                       "content-height", 440,
+                                       "content-height", 560,
                                        NULL);
 
     self->db_data = database_data_ref (db_data);
@@ -513,6 +526,10 @@ export_dialog_new_selected (DatabaseData *db_data,
     adw_preferences_group_add (ADW_PREFERENCES_GROUP (group), self->password_confirm_row);
 
     gtk_box_append (GTK_BOX (box), group);
+
+    self->strength_widget = password_strength_widget_new (self->password_row, self->password_confirm_row);
+    gtk_widget_set_visible (self->strength_widget, FALSE);
+    gtk_box_append (GTK_BOX (box), self->strength_widget);
 
     /* Warning banner - revealed for the four plain formats and hidden for the
      * three encrypted ones (see on_format_changed). The default selection is

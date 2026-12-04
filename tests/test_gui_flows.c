@@ -9,6 +9,10 @@
 #include "gsettings-common.h"
 #include "stale-schema.h"
 #include "parse-uri.h"
+#include "password-strength.h"
+#include "password-strength-widget.h"
+#include "database-sidebar.h"
+#include "gui-misc.h"
 #include "lock-app.h"
 #include "dialogs/qr-display-dialog.h"
 #include "dialogs/password-dialog.h"
@@ -19,6 +23,10 @@
 #include "dialogs/sensitive-dialog.h"
 #include "autostart.h"
 #include "version.h"
+
+/* New password for the change-password flows. It has to rate above very
+ * weak, or the dialog stops at the weak-password confirmation instead. */
+#define NEW_PASSWORD "Tq7-vN2k-Lp9x-Rw4m"
 
 static OTPClientApplication *app;
 static OTPClientWindow *win;
@@ -972,6 +980,25 @@ find_label_containing (GtkWidget *parent, const gchar *needle)
     return NULL;
 }
 
+/* The note PasswordStrengthWidget shows after Generate. */
+static GtkWidget *
+generated_note (AdwDialog *dialog)
+{
+    GtkWidget *note = find_label_containing (GTK_WIDGET (dialog), "Use the eye button");
+    g_assert_nonnull (note);
+    return note;
+}
+
+/* No label anywhere in the dialog holds the generated value: a GtkLabel
+ * keeps copies of its text that nothing can wipe, one of them as its
+ * accessible name. Only the entry rows may hold it. */
+static void
+assert_no_label_holds (AdwDialog   *dialog,
+                       const gchar *value)
+{
+    g_assert_null (find_label_containing (GTK_WIDGET (dialog), value));
+}
+
 static void
 test_manual_add_reports_rejected_uri (void)
 {
@@ -1768,7 +1795,7 @@ start_password_change (void)
         "Current Password", "New Password", "Confirm Password"
     };
     const gchar *passwords[] = {
-        "test-password", "new-password", "new-password"
+        "test-password", NEW_PASSWORD, NEW_PASSWORD
     };
     for (guint i = 0; i < G_N_ELEMENTS (titles); i++) {
         GtkWidget *row = find_widget (GTK_WIDGET (dialog),
@@ -1781,6 +1808,1101 @@ start_password_change (void)
     g_assert_nonnull (button);
     g_signal_emit_by_name (button, "clicked");
     g_assert_true (otpclient_application_is_database_operation_in_progress (app));
+}
+
+static AdwDialog *
+open_password_change (const gchar *new_password)
+{
+    g_action_group_activate_action (G_ACTION_GROUP (app), "change-password", NULL);
+    AdwDialog *dialog = adw_application_window_get_visible_dialog (
+        ADW_APPLICATION_WINDOW (win));
+    g_assert_nonnull (dialog);
+    /* Let it map and take its initial focus, as it has before anyone can
+     * type into it. */
+    settle ();
+    const gchar *titles[] = { "Current Password", "New Password", "Confirm Password" };
+    const gchar *passwords[] = { "test-password", new_password, new_password };
+    for (guint i = 0; i < G_N_ELEMENTS (titles); i++) {
+        GtkWidget *row = find_widget (GTK_WIDGET (dialog), ADW_TYPE_PASSWORD_ENTRY_ROW, titles[i]);
+        g_assert_nonnull (row);
+        if (passwords[i] != NULL)
+            gtk_editable_set_text (GTK_EDITABLE (row), passwords[i]);
+    }
+    return dialog;
+}
+
+static void
+wait_for_database_operation (void)
+{
+    /* One settle first: a click the test queued on the main loop may not
+     * have started the operation yet. */
+    settle ();
+    gint64 deadline = g_get_monotonic_time () + 10 * G_USEC_PER_SEC;
+    while (otpclient_application_is_database_operation_in_progress (app) &&
+           g_get_monotonic_time () < deadline)
+        settle ();
+    g_assert_false (otpclient_application_is_database_operation_in_progress (app));
+}
+
+static void
+assert_database_password (const gchar *path, const gchar *password)
+{
+    DatabaseData *reader = database_data_new (path, DEFAULT_MEMLOCK_VALUE);
+    reader->key = secure_strdup (password);
+    GError *err = NULL;
+    load_db (reader, &err);
+    g_assert_no_error (err);
+    database_data_free (reader);
+}
+
+/* A very weak new password needs an explicit "Use Anyway". "Back" returns to
+ * the dialog with the typed text intact and writes nothing. */
+static void
+test_weak_password_confirmation (void)
+{
+    ReviewFixture fixture;
+    g_autoptr (OTPEntry) entry = attach_fixture (&fixture);
+    (void) entry;
+    AdwDialog *dialog = open_password_change ("password");
+    GtkWidget *change = find_widget (GTK_WIDGET (dialog), GTK_TYPE_BUTTON, "Change Password");
+    g_assert_nonnull (change);
+
+    g_signal_emit_by_name (change, "clicked");
+    settle ();
+    g_assert_false (otpclient_application_is_database_operation_in_progress (app));
+    AdwDialog *alert = adw_application_window_get_visible_dialog (ADW_APPLICATION_WINDOW (win));
+    g_assert_true (ADW_IS_ALERT_DIALOG (alert));
+    GtkWidget *back = find_widget (GTK_WIDGET (alert), GTK_TYPE_BUTTON, "Back");
+    g_assert_nonnull (back);
+    g_signal_emit_by_name (back, "clicked");
+    settle ();
+    g_assert_false (otpclient_application_is_database_operation_in_progress (app));
+    g_assert_true (adw_application_window_get_visible_dialog (ADW_APPLICATION_WINDOW (win)) == dialog);
+    GtkWidget *new_row = find_widget (GTK_WIDGET (dialog), ADW_TYPE_PASSWORD_ENTRY_ROW, "New Password");
+    g_assert_cmpstr (gtk_editable_get_text (GTK_EDITABLE (new_row)), ==, "password");
+
+    g_signal_emit_by_name (change, "clicked");
+    settle ();
+    alert = adw_application_window_get_visible_dialog (ADW_APPLICATION_WINDOW (win));
+    g_assert_true (ADW_IS_ALERT_DIALOG (alert));
+    GtkWidget *use = find_widget (GTK_WIDGET (alert), GTK_TYPE_BUTTON, "Use Anyway");
+    g_assert_nonnull (use);
+    g_signal_emit_by_name (use, "clicked");
+    wait_for_database_operation ();
+    assert_database_password (fixture.path, "password");
+    review_fixture_clear (&fixture);
+}
+
+/* "Generate Strong Password" fills both rows and shows a note, never the
+ * value. Editing the row hides the note again. A generated password needs
+ * no confirmation. */
+static void
+test_generate_password (void)
+{
+    ReviewFixture fixture;
+    g_autoptr (OTPEntry) entry = attach_fixture (&fixture);
+    (void) entry;
+    AdwDialog *dialog = open_password_change (NULL);
+    GtkWidget *new_row = find_widget (GTK_WIDGET (dialog), ADW_TYPE_PASSWORD_ENTRY_ROW, "New Password");
+    GtkWidget *confirm_row = find_widget (GTK_WIDGET (dialog), ADW_TYPE_PASSWORD_ENTRY_ROW, "Confirm Password");
+    GtkWidget *generate = find_widget (GTK_WIDGET (dialog), GTK_TYPE_BUTTON, "Generate Strong Password");
+    g_assert_nonnull (generate);
+
+    g_signal_emit_by_name (generate, "clicked");
+    g_autofree gchar *generated = g_strdup (gtk_editable_get_text (GTK_EDITABLE (new_row)));
+    g_assert_cmpuint (strlen (generated), ==, PASSWORD_GENERATE_LEN);
+    g_assert_cmpstr (gtk_editable_get_text (GTK_EDITABLE (confirm_row)), ==, generated);
+    GtkWidget *note = generated_note (dialog);
+    g_assert_true (gtk_widget_get_visible (note));
+    assert_no_label_holds (dialog, generated);
+    g_assert_true (find_widget (GTK_WIDGET (dialog), GTK_TYPE_LABEL, "Strong") != NULL);
+
+    /* Edit the row: the note goes away. */
+    gtk_editable_set_text (GTK_EDITABLE (new_row), "something-else");
+    g_assert_false (gtk_widget_get_visible (note));
+
+    /* Generate again, over the edited text, and submit: the note is back,
+     * no weak-password alert, the change runs. */
+    g_signal_emit_by_name (generate, "clicked");
+    g_free (generated);
+    generated = g_strdup (gtk_editable_get_text (GTK_EDITABLE (new_row)));
+    g_assert_true (gtk_widget_get_visible (note));
+    assert_no_label_holds (dialog, generated);
+    GtkWidget *change = find_widget (GTK_WIDGET (dialog), GTK_TYPE_BUTTON, "Change Password");
+    g_signal_emit_by_name (change, "clicked");
+    g_assert_true (otpclient_application_is_database_operation_in_progress (app));
+    wait_for_database_operation ();
+    assert_database_password (fixture.path, generated);
+    review_fixture_clear (&fixture);
+}
+
+/* ---- Weak-password alert, generator and focus through the real
+ * dialogs. Focus has regressed more than once (#445, 5.3.0, 5.3.3), and the
+ * window-level focus tests above never open a dialog, so these drive the
+ * same widgets a user does. ---- */
+
+static AdwDialog *
+top_dialog (void)
+{
+    return adw_application_window_get_visible_dialog (ADW_APPLICATION_WINDOW (win));
+}
+
+static guint
+n_dialogs (void)
+{
+    g_autoptr (GListModel) dialogs = adw_application_window_get_dialogs (ADW_APPLICATION_WINDOW (win));
+    return g_list_model_get_n_items (dialogs);
+}
+
+static GtkWidget *
+row_of (AdwDialog *dialog, const gchar *title)
+{
+    GtkWidget *row = find_widget (GTK_WIDGET (dialog), ADW_TYPE_PASSWORD_ENTRY_ROW, title);
+    g_assert_nonnull (row);
+    return row;
+}
+
+static void
+fill_row (AdwDialog *dialog, const gchar *title, const gchar *text)
+{
+    gtk_editable_set_text (GTK_EDITABLE (row_of (dialog, title)), text);
+}
+
+static const gchar *
+row_text (AdwDialog *dialog, const gchar *title)
+{
+    return gtk_editable_get_text (GTK_EDITABLE (row_of (dialog, title)));
+}
+
+static GtkWidget *
+button_of (AdwDialog *dialog, const gchar *label)
+{
+    GtkWidget *button = find_widget (GTK_WIDGET (dialog), GTK_TYPE_BUTTON, label);
+    g_assert_nonnull (button);
+    return button;
+}
+
+static const gchar *
+visible_page (void)
+{
+    return gtk_stack_get_visible_child_name (GTK_STACK (win->content_stack));
+}
+
+static gboolean
+emit_clicked (gpointer button)
+{
+    g_signal_emit_by_name (button, "clicked");
+    g_object_unref (button);
+    return G_SOURCE_REMOVE;
+}
+
+/* Click the way a pointer does: focus moves to the button first, and the
+ * click arrives from a main-loop source, as input events do. */
+static void
+click (GtkWidget *button)
+{
+    g_assert_nonnull (button);
+    g_assert_true (gtk_widget_is_sensitive (button));
+    gtk_widget_grab_focus (button);
+    g_idle_add (emit_clicked, g_object_ref (button));
+    settle ();
+}
+
+static void
+press_enter (GtkWidget *row)
+{
+    g_assert_true (gtk_widget_grab_focus (row));
+    g_signal_emit_by_name (row, "entry-activated");
+    settle ();
+}
+
+static void
+wait_for_unlock (void)
+{
+    settle ();
+    gint64 deadline = g_get_monotonic_time () + 15 * G_USEC_PER_SEC;
+    while (otpclient_application_is_unlocking (app) && g_get_monotonic_time () < deadline)
+        settle ();
+    g_assert_false (otpclient_application_is_unlocking (app));
+    settle ();
+}
+
+/* Waits up to two seconds for focus to land inside widget. A dialog that
+ * opens with animations on hands focus to its default widget a frame or
+ * two after it is presented, which can be later than settle() waits. */
+static gboolean
+wait_for_focus_within (GtkWidget *widget)
+{
+    gint64 deadline = g_get_monotonic_time () + 2 * G_USEC_PER_SEC;
+    while (!focus_is_within (widget) && g_get_monotonic_time () < deadline) {
+        g_main_context_iteration (NULL, FALSE);
+        g_usleep (1000);
+    }
+    return focus_is_within (widget);
+}
+
+static void
+assert_weak_alert_on_top (void)
+{
+    AdwDialog *alert = top_dialog ();
+    g_assert_true (ADW_IS_ALERT_DIALOG (alert));
+    g_assert_cmpstr (adw_alert_dialog_get_heading (ADW_ALERT_DIALOG (alert)), ==, "Use a Weak Password?");
+    /* It opens on the safe answer. */
+    g_assert_true (wait_for_focus_within (button_of (alert, "Back")));
+}
+
+/* Takes the database out of the sidebar the way the app does: from the
+ * window's list and from the saved list. */
+static void
+remove_sidebar_entry (const gchar *path)
+{
+    GListStore *store = otpclient_window_get_db_store (win);
+    for (guint i = 0; i < g_list_model_get_n_items (G_LIST_MODEL (store)); i++) {
+        g_autoptr (DatabaseEntry) entry = g_list_model_get_item (G_LIST_MODEL (store), i);
+        if (g_strcmp0 (database_entry_get_path (entry), path) == 0) {
+            gui_misc_remove_db_from_list (store, i);
+            return;
+        }
+    }
+}
+
+/* What a flow that creates or opens a database persists: the primary path,
+ * in GSettings and in the key file the CLI reads, and the saved sidebar
+ * list. Put back at the end, so the next test does not start with a
+ * primary database that no longer exists. */
+typedef struct {
+    GVariant *db_path;
+    GVariant *db_list;
+    gchar *cfg_path;
+    gchar *cfg_contents;   /* NULL: there was no key file */
+    gsize cfg_len;
+} SavedDbConfig;
+
+static void
+saved_db_config_take (SavedDbConfig *saved)
+{
+    g_autoptr (GSettings) settings = gsettings_common_get_settings ();
+    g_assert_nonnull (settings);
+    saved->db_path = g_settings_get_value (settings, "db-path");
+    saved->db_list = g_settings_get_value (settings, "db-list");
+    saved->cfg_path = g_build_filename (g_get_user_config_dir (), "otpclient.cfg", NULL);
+    saved->cfg_contents = NULL;
+    saved->cfg_len = 0;
+    if (!g_file_get_contents (saved->cfg_path, &saved->cfg_contents, &saved->cfg_len, NULL))
+        saved->cfg_contents = NULL;
+}
+
+static void
+saved_db_config_restore (SavedDbConfig *saved)
+{
+    g_autoptr (GSettings) settings = gsettings_common_get_settings ();
+    g_assert_nonnull (settings);
+    g_assert_true (g_settings_set_value (settings, "db-path", saved->db_path));
+    g_assert_true (g_settings_set_value (settings, "db-list", saved->db_list));
+    g_autoptr (GVariant) db_path = g_settings_get_value (settings, "db-path");
+    g_autoptr (GVariant) db_list = g_settings_get_value (settings, "db-list");
+    g_assert_true (g_variant_equal (db_path, saved->db_path));
+    g_assert_true (g_variant_equal (db_list, saved->db_list));
+    if (saved->cfg_contents != NULL)
+        g_assert_true (g_file_set_contents (saved->cfg_path, saved->cfg_contents, saved->cfg_len, NULL));
+    else if (g_file_test (saved->cfg_path, G_FILE_TEST_EXISTS))
+        g_assert_cmpint (g_remove (saved->cfg_path), ==, 0);
+    g_clear_pointer (&saved->db_path, g_variant_unref);
+    g_clear_pointer (&saved->db_list, g_variant_unref);
+    g_clear_pointer (&saved->cfg_path, g_free);
+    g_clear_pointer (&saved->cfg_contents, g_free);
+}
+
+/* Removes a test's directory with everything in it (the database, its
+ * lock file, its backups) and fails if anything stays behind. */
+static void
+remove_fixture_dir (const gchar *dir)
+{
+    GDir *d = g_dir_open (dir, 0, NULL);
+    g_assert_nonnull (d);
+    const gchar *name;
+    while ((name = g_dir_read_name (d)) != NULL) {
+        g_autofree gchar *path = g_build_filename (dir, name, NULL);
+        g_assert_cmpint (g_remove (path), ==, 0);
+    }
+    g_dir_close (d);
+    g_assert_cmpint (g_rmdir (dir), ==, 0);
+}
+
+static guint submissions;
+static gsize submitted_len;
+static gboolean reject_submissions;
+
+static gboolean
+record_submission (const gchar *current_password,
+                   const gchar *password,
+                   gchar      **error_message,
+                   gpointer     user_data)
+{
+    (void) current_password;
+    (void) user_data;
+    submissions++;
+    submitted_len = password != NULL ? strlen (password) : 0;
+    if (reject_submissions) {
+        *error_message = g_strdup ("Rejected by test");
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static AdwDialog *
+present_recording_dialog (PasswordDialogMode mode)
+{
+    submissions = 0;
+    submitted_len = 0;
+    reject_submissions = FALSE;
+    AdwDialog *dialog = ADW_DIALOG (password_dialog_new_full (mode, record_submission, NULL, NULL));
+    adw_dialog_present (dialog, GTK_WIDGET (win));
+    settle ();
+    return dialog;
+}
+
+/* The alert cannot stack, Escape on it changes nothing, a rejected
+ * "Use Anyway" puts the cursor back in the form, and the next very weak
+ * attempt is confirmed again. */
+static void
+test_weak_alert_guards (void)
+{
+    ReviewFixture fixture;
+    g_autoptr (OTPEntry) entry = attach_fixture (&fixture);
+    (void) entry;
+    AdwDialog *dialog = present_recording_dialog (PASSWORD_MODE_NEW);
+    fill_row (dialog, "New Password", "password");
+    fill_row (dialog, "Confirm Password", "password");
+    GtkWidget *create = button_of (dialog, "Create");
+
+    /* A double click, or Enter right after a click, in one main-loop turn. */
+    g_signal_emit_by_name (create, "clicked");
+    g_signal_emit_by_name (create, "clicked");
+    g_signal_emit_by_name (row_of (dialog, "Confirm Password"), "entry-activated");
+    settle ();
+    g_assert_cmpuint (n_dialogs (), ==, 2);
+    assert_weak_alert_on_top ();
+    g_assert_cmpuint (submissions, ==, 0);
+
+    /* Escape answers "back": nothing submitted, the text stays. */
+    adw_dialog_close (top_dialog ());
+    settle ();
+    g_assert_true (top_dialog () == dialog);
+    g_assert_cmpuint (submissions, ==, 0);
+    g_assert_cmpstr (row_text (dialog, "New Password"), ==, "password");
+    g_assert_cmpstr (row_text (dialog, "Confirm Password"), ==, "password");
+
+    /* "Use Anyway" submits exactly once, with the typed password. When the
+     * submission is refused, the form is cleared and keeps focus. */
+    reject_submissions = TRUE;
+    click (create);
+    assert_weak_alert_on_top ();
+    click (button_of (top_dialog (), "Use Anyway"));
+    g_assert_cmpuint (submissions, ==, 1);
+    g_assert_cmpuint (submitted_len, ==, strlen ("password"));
+    g_assert_true (top_dialog () == dialog);
+    GtkWidget *error = find_widget (GTK_WIDGET (dialog), GTK_TYPE_LABEL, "Rejected by test");
+    g_assert_nonnull (error);
+    g_assert_true (gtk_widget_get_visible (error));
+    g_assert_cmpstr (row_text (dialog, "New Password"), ==, "");
+    g_assert_true (focus_is_within (row_of (dialog, "New Password")));
+
+    /* The earlier "Use Anyway" does not carry over. */
+    reject_submissions = FALSE;
+    fill_row (dialog, "New Password", "password");
+    fill_row (dialog, "Confirm Password", "password");
+    click (create);
+    assert_weak_alert_on_top ();
+    click (button_of (top_dialog (), "Use Anyway"));
+    g_assert_cmpuint (submissions, ==, 2);
+    g_assert_cmpuint (n_dialogs (), ==, 0);
+    review_fixture_clear (&fixture);
+}
+
+/* "Use Anyway" approves the password the alert was raised for. Rows that
+ * change while it is up (nothing a pointer can do, the alert is modal, but
+ * code can) are not submitted on its say-so; the next submission checks
+ * them from scratch. An alert that is no longer the one the dialog waits
+ * on cannot answer for it either. */
+static void
+test_weak_alert_rows_changed (void)
+{
+    ReviewFixture fixture;
+    g_autoptr (OTPEntry) entry = attach_fixture (&fixture);
+    (void) entry;
+    AdwDialog *dialog = present_recording_dialog (PASSWORD_MODE_NEW);
+    fill_row (dialog, "New Password", "hunter");
+    fill_row (dialog, "Confirm Password", "hunter");
+    GtkWidget *create = button_of (dialog, "Create");
+
+    click (create);
+    assert_weak_alert_on_top ();
+    fill_row (dialog, "New Password", "hunter2");
+    fill_row (dialog, "Confirm Password", "hunter2");
+    click (button_of (top_dialog (), "Use Anyway"));
+    g_assert_cmpuint (submissions, ==, 0);
+    g_assert_true (top_dialog () == dialog);
+    g_assert_cmpstr (row_text (dialog, "New Password"), ==, "hunter2");
+
+    /* An earlier alert answering late: ignored, and the current alert still
+     * blocks a second submission. */
+    click (create);
+    assert_weak_alert_on_top ();
+    g_autoptr (AdwDialog) stale = g_object_ref (top_dialog ());
+    adw_dialog_close (stale);
+    settle ();
+    g_assert_true (top_dialog () == dialog);
+    click (create);
+    assert_weak_alert_on_top ();
+    AdwDialog *current = top_dialog ();
+    g_assert_true (current != stale);
+    g_signal_emit_by_name (stale, "response", "use");
+    settle ();
+    g_assert_cmpuint (submissions, ==, 0);
+    g_assert_true (top_dialog () == current);
+    g_signal_emit_by_name (create, "clicked");
+    settle ();
+    g_assert_cmpuint (n_dialogs (), ==, 2);
+
+    /* The value now on screen, once reviewed, goes through. */
+    click (button_of (current, "Use Anyway"));
+    g_assert_cmpuint (submissions, ==, 1);
+    g_assert_cmpuint (submitted_len, ==, strlen ("hunter2"));
+    g_assert_cmpuint (n_dialogs (), ==, 0);
+    review_fixture_clear (&fixture);
+}
+
+/* Entries that do not match leave the cursor in the confirmation row, the
+ * one to fix, not on the button that was clicked. */
+static void
+test_mismatch_focuses_confirm (gconstpointer data)
+{
+    PasswordDialogMode mode = GPOINTER_TO_INT (data);
+    ReviewFixture fixture;
+    g_autoptr (OTPEntry) entry = attach_fixture (&fixture);
+    (void) entry;
+    AdwDialog *dialog = present_recording_dialog (mode);
+    if (mode == PASSWORD_MODE_CHANGE)
+        fill_row (dialog, "Current Password", "test-password");
+    fill_row (dialog, "New Password", NEW_PASSWORD);
+    fill_row (dialog, "Confirm Password", NEW_PASSWORD "x");
+    GtkWidget *submit = button_of (dialog, mode == PASSWORD_MODE_NEW ? "Create" : "Change Password");
+    click (submit);
+    g_assert_cmpuint (submissions, ==, 0);
+    GtkWidget *error = find_widget (GTK_WIDGET (dialog), GTK_TYPE_LABEL, "Passwords do not match");
+    g_assert_nonnull (error);
+    g_assert_true (gtk_widget_get_visible (error));
+    g_assert_true (focus_is_within (row_of (dialog, "Confirm Password")));
+    g_assert_cmpstr (row_text (dialog, "Confirm Password"), ==, NEW_PASSWORD "x");
+    adw_dialog_close (dialog);
+    settle ();
+    review_fixture_clear (&fixture);
+}
+
+/* Unlocking keeps the focus handling it has always had when the callback
+ * refuses on the spot: the dialog does not move the cursor itself. */
+static void
+test_decrypt_rejection_focus_unchanged (void)
+{
+    ReviewFixture fixture;
+    g_autoptr (OTPEntry) entry = attach_fixture (&fixture);
+    (void) entry;
+    AdwDialog *dialog = present_recording_dialog (PASSWORD_MODE_DECRYPT);
+    reject_submissions = TRUE;
+    fill_row (dialog, "Password", "test-password");
+    click (button_of (dialog, "Unlock"));
+    g_assert_cmpuint (submissions, ==, 1);
+    GtkWidget *error = find_widget (GTK_WIDGET (dialog), GTK_TYPE_LABEL, "Rejected by test");
+    g_assert_nonnull (error);
+    g_assert_true (gtk_widget_get_visible (error));
+    g_assert_false (focus_is_within (row_of (dialog, "Password")));
+    adw_dialog_close (dialog);
+    settle ();
+    review_fixture_clear (&fixture);
+}
+
+static guint released_contexts;
+
+static void
+count_released_context (gpointer data)
+{
+    (void) data;
+    released_contexts++;
+}
+
+/* The window goes away with the alert up (teardown): nothing keeps the
+ * password dialog alive, so it is wiped and its context released. */
+static void
+test_weak_alert_window_destroyed (void)
+{
+    GtkWidget *other = adw_window_new ();
+    gtk_window_present (GTK_WINDOW (other));
+    settle ();
+    submissions = 0;
+    reject_submissions = FALSE;
+    released_contexts = 0;
+    AdwDialog *dialog = ADW_DIALOG (password_dialog_new_full (PASSWORD_MODE_NEW, record_submission,
+                                                              NULL, count_released_context));
+    adw_dialog_present (dialog, other);
+    settle ();
+    fill_row (dialog, "New Password", "password");
+    fill_row (dialog, "Confirm Password", "password");
+    g_signal_emit_by_name (button_of (dialog, "Create"), "clicked");
+    settle ();
+    AdwDialog *alert = adw_window_get_visible_dialog (ADW_WINDOW (other));
+    g_assert_true (ADW_IS_ALERT_DIALOG (alert));
+    g_object_add_weak_pointer (G_OBJECT (dialog), (gpointer *) &dialog);
+    g_object_add_weak_pointer (G_OBJECT (alert), (gpointer *) &alert);
+
+    gtk_window_destroy (GTK_WINDOW (other));
+    settle ();
+    g_assert_null (alert);
+    g_assert_null (dialog);
+    g_assert_cmpuint (released_contexts, ==, 1);
+    g_assert_cmpuint (submissions, ==, 0);
+}
+
+/* Unlocking an existing database never rates the password. */
+static void
+test_decrypt_dialog_unchanged (void)
+{
+    ReviewFixture fixture;
+    g_autoptr (OTPEntry) entry = attach_fixture (&fixture);
+    (void) entry;
+    AdwDialog *dialog = present_recording_dialog (PASSWORD_MODE_DECRYPT);
+    g_assert_null (find_widget (GTK_WIDGET (dialog), PASSWORD_STRENGTH_TYPE_WIDGET, NULL));
+    g_assert_null (find_widget (GTK_WIDGET (dialog), GTK_TYPE_LEVEL_BAR, NULL));
+    g_assert_null (find_widget (GTK_WIDGET (dialog), GTK_TYPE_BUTTON, "Generate Strong Password"));
+    g_assert_cmpint (password_strength_estimate ("test-password", NULL, NULL), ==, PWD_STRENGTH_VERY_WEAK);
+    fill_row (dialog, "Password", "test-password");
+    click (button_of (dialog, "Unlock"));
+    g_assert_cmpuint (submissions, ==, 1);
+    g_assert_cmpuint (submitted_len, ==, strlen ("test-password"));
+    g_assert_cmpuint (n_dialogs (), ==, 0);
+    review_fixture_clear (&fixture);
+}
+
+/* Generate replaces typed text in both rows, a second Generate gives a new
+ * value, and the value appears in no label: the note tells the user to use
+ * the row's eye button, which does reveal it, in the row. The note goes
+ * with any other change to the row, and the value never reaches the
+ * primary selection. */
+static void
+test_generated_password_note (void)
+{
+    ReviewFixture fixture;
+    g_autoptr (OTPEntry) entry = attach_fixture (&fixture);
+    (void) entry;
+    AdwDialog *dialog = present_recording_dialog (PASSWORD_MODE_NEW);
+    GtkWidget *new_row = row_of (dialog, "New Password");
+    GtkWidget *confirm_row = row_of (dialog, "Confirm Password");
+    GtkWidget *generate = button_of (dialog, "Generate Strong Password");
+    GtkWidget *level_bar = find_widget (GTK_WIDGET (dialog), GTK_TYPE_LEVEL_BAR, NULL);
+    GtkWidget *note = generated_note (dialog);
+    g_assert_nonnull (level_bar);
+    g_assert_false (gtk_widget_get_visible (note));
+
+    gtk_editable_set_text (GTK_EDITABLE (new_row), "password");
+    gtk_test_accessible_assert_property (level_bar, GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT, "Very weak");
+    g_assert_false (gtk_widget_get_visible (note));
+    g_autofree gchar *first = NULL;
+    for (guint i = 0; i < 2; i++) {
+        click (generate);
+        const gchar *value = gtk_editable_get_text (GTK_EDITABLE (new_row));
+        g_assert_cmpuint (strlen (value), ==, PASSWORD_GENERATE_LEN);
+        g_assert_cmpstr (gtk_editable_get_text (GTK_EDITABLE (confirm_row)), ==, value);
+        if (i == 0)
+            first = g_strdup (value);
+        else
+            g_assert_cmpstr (value, !=, first);
+        g_assert_true (gtk_widget_get_visible (note));
+        assert_no_label_holds (dialog, value);
+        gtk_test_accessible_assert_property (level_bar, GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT, "Strong");
+    }
+    g_autofree gchar *generated = g_strdup (gtk_editable_get_text (GTK_EDITABLE (new_row)));
+
+    /* The eye button the note points at: the row starts concealed and the
+     * button reveals the value there, still in no label. */
+    GtkWidget *text = find_widget (new_row, GTK_TYPE_TEXT, NULL);
+    GtkWidget *eye = find_widget (new_row, GTK_TYPE_BUTTON, "view-reveal-symbolic");
+    g_assert_nonnull (text);
+    g_assert_nonnull (eye);
+    g_assert_false (gtk_text_get_visibility (GTK_TEXT (text)));
+    g_signal_emit_by_name (eye, "clicked");
+    g_assert_true (gtk_text_get_visibility (GTK_TEXT (text)));
+    g_assert_true (gtk_widget_get_visible (note));
+    assert_no_label_holds (dialog, generated);
+    g_signal_emit_by_name (eye, "clicked");
+    g_assert_false (gtk_text_get_visibility (GTK_TEXT (text)));
+
+    settle ();
+    GdkClipboard *primary = gtk_widget_get_primary_clipboard (GTK_WIDGET (win));
+    GdkContentProvider *content = gdk_clipboard_get_content (primary);
+    if (content != NULL) {
+        GValue value = G_VALUE_INIT;
+        g_value_init (&value, G_TYPE_STRING);
+        if (gdk_content_provider_get_value (content, &value, NULL))
+            g_assert_null (g_strstr_len (g_value_get_string (&value), -1, generated));
+        g_value_unset (&value);
+    }
+
+    /* The confirm row is not what the note is about: editing it keeps the
+     * note, editing the password row removes it. */
+    gtk_editable_set_text (GTK_EDITABLE (confirm_row), "typed");
+    g_assert_true (gtk_widget_get_visible (note));
+    gtk_editable_insert_text (GTK_EDITABLE (new_row), "x", 1, &(int){ PASSWORD_GENERATE_LEN });
+    g_assert_false (gtk_widget_get_visible (note));
+
+    /* Lock closes the dialog, and clearing its rows takes the note away. */
+    click (generate);
+    g_assert_true (gtk_widget_get_visible (note));
+    g_object_ref (note);
+    lock_app_lock (app);
+    settle ();
+    g_assert_false (gtk_widget_get_visible (note));
+    g_object_unref (note);
+    g_assert_cmpuint (submissions, ==, 0);
+    AdwDialog *unlock = top_dialog ();
+    g_assert_true (PASSWORD_IS_DIALOG (unlock));
+    adw_dialog_close (unlock);
+    settle ();
+    review_fixture_clear (&fixture);
+}
+
+/* Export: meter and generator for the encrypted formats only, a plain
+ * format drops the password, a very weak one exports with no alert, and
+ * the meter is frozen while the export runs. */
+static void
+test_export_strength_meter (void)
+{
+    ReviewFixture fixture;
+    g_autoptr (OTPEntry) entry = attach_fixture (&fixture);
+    (void) entry;
+    g_autoptr (ExportDialog) export = g_object_ref_sink (export_dialog_new (fixture.db, GTK_WIDGET (win)));
+    AdwDialog *dialog = ADW_DIALOG (export);
+    adw_dialog_present (dialog, GTK_WIDGET (win));
+    settle ();
+    GtkWidget *combo = find_widget (GTK_WIDGET (dialog), ADW_TYPE_COMBO_ROW, "Format");
+    GtkWidget *generate = button_of (dialog, "Generate Strong Password");
+    GtkWidget *meter = gtk_widget_get_ancestor (generate, PASSWORD_STRENGTH_TYPE_WIDGET);
+    GtkWidget *export_button = button_of (dialog, "Export");
+    g_assert_nonnull (meter);
+    /* The dialog opens on Aegis (Encrypted). */
+    g_assert_true (gtk_widget_get_visible (meter));
+    for (guint format = 0; format < 7; format++) {
+        adw_combo_row_set_selected (ADW_COMBO_ROW (combo), format);
+        gboolean encrypted = (format == 2 || format == 4 || format == 6);
+        g_assert_cmpint (gtk_widget_get_visible (meter), ==, encrypted);
+    }
+
+    adw_combo_row_set_selected (ADW_COMBO_ROW (combo), 2);
+    click (generate);
+    g_autofree gchar *generated = g_strdup (row_text (dialog, "Encryption Password"));
+    g_assert_cmpuint (strlen (generated), ==, PASSWORD_GENERATE_LEN);
+    g_assert_cmpstr (row_text (dialog, "Confirm Password"), ==, generated);
+    GtkWidget *note = generated_note (dialog);
+    g_assert_true (gtk_widget_get_visible (note));
+    assert_no_label_holds (dialog, generated);
+    g_assert_true (gtk_widget_is_sensitive (export_button));
+
+    adw_combo_row_set_selected (ADW_COMBO_ROW (combo), 1);
+    g_assert_cmpstr (row_text (dialog, "Encryption Password"), ==, "");
+    g_assert_cmpstr (row_text (dialog, "Confirm Password"), ==, "");
+    g_assert_false (gtk_widget_get_visible (note));
+    adw_combo_row_set_selected (ADW_COMBO_ROW (combo), 2);
+    g_assert_false (gtk_widget_is_sensitive (export_button));
+
+    fill_row (dialog, "Encryption Password", "password");
+    fill_row (dialog, "Confirm Password", "password");
+    GtkWidget *level = find_widget (GTK_WIDGET (dialog), GTK_TYPE_LABEL, "Very weak");
+    g_assert_nonnull (level);
+    g_assert_true (gtk_widget_get_visible (level));
+    g_autofree gchar *dir = g_dir_make_tmp ("otpclient-export-meter-XXXXXX", NULL);
+    g_autofree gchar *path = g_build_filename (dir, "export.json", NULL);
+    intercept_file_save = TRUE;
+    click (export_button);
+    g_assert_cmpuint (n_dialogs (), ==, 1);
+    complete_file_save (path);
+    GtkWidget *exporting = find_widget (GTK_WIDGET (dialog), GTK_TYPE_BUTTON, "Exporting…");
+    for (guint i = 0; exporting == NULL && i < 50; i++) {
+        g_main_context_iteration (NULL, FALSE);
+        exporting = find_widget (GTK_WIDGET (dialog), GTK_TYPE_BUTTON, "Exporting…");
+    }
+    g_assert_nonnull (exporting);
+    g_assert_false (gtk_widget_is_sensitive (meter));
+    g_assert_cmpstr (row_text (dialog, "Encryption Password"), ==, "");
+    wait_for_export (export);
+    intercept_file_save = FALSE;
+    g_assert_true (gtk_widget_is_sensitive (meter));
+    g_assert_true (g_file_test (path, G_FILE_TEST_IS_REGULAR));
+    g_assert_cmpuint (n_dialogs (), ==, 1);
+    adw_dialog_force_close (dialog);
+    settle ();
+    remove_fixture_dir (dir);
+    review_fixture_clear (&fixture);
+}
+
+/* Unlock through the real decrypt dialog: sidebar switch, by click and by
+ * Enter, and after a wrong password, which reopens the dialog with the
+ * reason (the bad-tag branch of on_unlock_done). Focus ends in the list. */
+static void
+test_unlock_dialog_focuses_token_list (gconstpointer data)
+{
+    guint mode = GPOINTER_TO_UINT (data); /* 0 click, 1 Enter, 2 wrong password first */
+    SavedDbConfig saved;
+    saved_db_config_take (&saved);
+    ReviewFixture fixture;
+    review_fixture_init (&fixture);
+    otpclient_application_set_use_secret_service (app, FALSE);
+    otpclient_application_set_app_locked (app, FALSE);
+    otpclient_window_set_db_actions_enabled (win, TRUE);
+    gtk_window_present (GTK_WINDOW (win));
+    settle ();
+    gtk_widget_grab_focus (win->settings_button);
+
+    otpclient_application_switch_to_db (app, fixture.path);
+    settle ();
+    AdwDialog *dialog = top_dialog ();
+    g_assert_true (PASSWORD_IS_DIALOG (dialog));
+    g_assert_true (focus_is_within (row_of (dialog, "Password")));
+    if (mode == 2) {
+        fill_row (dialog, "Password", "wrong-password");
+        click (button_of (dialog, "Unlock"));
+        wait_for_unlock ();
+        dialog = top_dialog ();
+        g_assert_true (PASSWORD_IS_DIALOG (dialog));
+        GtkWidget *error = find_widget (GTK_WIDGET (dialog), GTK_TYPE_LABEL,
+                                        "The database password was incorrect. Please try again.");
+        g_assert_nonnull (error);
+        g_assert_true (gtk_widget_get_visible (error));
+        g_assert_true (focus_is_within (row_of (dialog, "Password")));
+    }
+    fill_row (dialog, "Password", "test-password");
+    if (mode == 1)
+        press_enter (row_of (dialog, "Password"));
+    else
+        click (button_of (dialog, "Unlock"));
+    wait_for_unlock ();
+    g_assert_null (top_dialog ());
+    g_assert_cmpstr (visible_page (), ==, "list");
+    g_assert_true (focus_is_within (win->otp_list));
+    g_assert_false (win->page_focus_pending);
+    remove_sidebar_entry (fixture.path);
+    saved_db_config_restore (&saved);
+    g_autofree gchar *fixture_dir = g_strdup (fixture.dir);
+    review_fixture_clear (&fixture);
+    g_assert_false (g_file_test (fixture_dir, G_FILE_TEST_EXISTS));
+}
+
+/* Lock, then unlock through lock_app's dialog: directly, after dismissing
+ * it and using the locked page's Unlock button, and after a wrong password
+ * and an injected tag failure, which both reopen it in locked mode. */
+static void
+test_lock_unlock_focuses_token_list (gconstpointer data)
+{
+    guint mode = GPOINTER_TO_UINT (data); /* 0 direct, 1 via the locked page, 2 failures first */
+    ReviewFixture fixture;
+    g_autoptr (OTPEntry) entry = attach_fixture (&fixture);
+    (void) entry;
+    otpclient_application_set_use_secret_service (app, FALSE);
+    g_assert_true (gtk_widget_grab_focus (win->otp_list));
+    lock_app_lock (app);
+    settle ();
+    AdwDialog *dialog = top_dialog ();
+    g_assert_true (PASSWORD_IS_DIALOG (dialog));
+    g_assert_true (focus_is_within (row_of (dialog, "Password")));
+    if (mode == 1) {
+        adw_dialog_close (dialog);
+        settle ();
+        g_assert_null (top_dialog ());
+        g_assert_cmpstr (visible_page (), ==, "locked");
+        g_assert_true (focus_is_within (win->locked_unlock_button));
+        click (win->locked_unlock_button);
+        dialog = top_dialog ();
+        g_assert_true (PASSWORD_IS_DIALOG (dialog));
+        g_assert_true (focus_is_within (row_of (dialog, "Password")));
+    } else if (mode == 2) {
+        for (guint i = 0; i < 2; i++) {
+            if (i == 1)
+                db_test_fail_decrypt_after (0);
+            fill_row (dialog, "Password", i == 0 ? "wrong-password" : "test-password");
+            click (button_of (dialog, "Unlock"));
+            wait_for_unlock ();
+            db_test_fail_decrypt_after (-1);
+            dialog = top_dialog ();
+            g_assert_true (PASSWORD_IS_DIALOG (dialog));
+            GtkWidget *error = find_widget (GTK_WIDGET (dialog), GTK_TYPE_LABEL,
+                                            "The database password was incorrect. Please try again.");
+            g_assert_nonnull (error);
+            g_assert_true (gtk_widget_get_visible (error));
+            g_assert_nonnull (find_widget (GTK_WIDGET (dialog), GTK_TYPE_BUTTON, "Quit"));
+            g_assert_true (otpclient_application_get_app_locked (app));
+            g_assert_true (focus_is_within (row_of (dialog, "Password")));
+        }
+    }
+    fill_row (dialog, "Password", "test-password");
+    click (button_of (dialog, "Unlock"));
+    wait_for_unlock ();
+    g_assert_false (otpclient_application_get_app_locked (app));
+    g_assert_null (top_dialog ());
+    g_assert_cmpstr (visible_page (), ==, "list");
+    g_assert_true (focus_is_within (win->otp_list));
+    g_assert_false (win->page_focus_pending);
+    review_fixture_clear (&fixture);
+}
+
+/* After a password change, strong or confirmed weak, submitted by click or
+ * by Enter, focus is back in the list once the re-encryption finishes. */
+static void
+test_password_change_keeps_focus (gconstpointer data)
+{
+    guint flags = GPOINTER_TO_UINT (data);
+    gboolean weak = (flags & 1) != 0;
+    gboolean enter = (flags & 2) != 0;
+    const gchar *password = weak ? "password" : NEW_PASSWORD;
+    ReviewFixture fixture;
+    g_autoptr (OTPEntry) entry = attach_fixture (&fixture);
+    (void) entry;
+    otpclient_application_set_use_secret_service (app, FALSE);
+    g_assert_true (gtk_widget_grab_focus (win->otp_list));
+    AdwDialog *dialog = open_password_change (password);
+    g_assert_true (focus_is_within (row_of (dialog, "Current Password")));
+    if (enter)
+        press_enter (row_of (dialog, "Confirm Password"));
+    else
+        click (button_of (dialog, "Change Password"));
+    if (weak) {
+        assert_weak_alert_on_top ();
+        click (button_of (top_dialog (), "Use Anyway"));
+    }
+    wait_for_database_operation ();
+    settle ();
+    g_assert_null (top_dialog ());
+    g_assert_true (focus_is_within (win->otp_list));
+    assert_database_password (fixture.path, password);
+    review_fixture_clear (&fixture);
+}
+
+/* A dialog closed while a database operation has the list disabled
+ * leaves focus on nothing, not on whatever header button GTK would pick,
+ * and the end of the operation puts it back on the list, but only if the
+ * user has not put it somewhere else in the meantime. */
+static void
+test_focus_moved_during_operation (gconstpointer data)
+{
+    gboolean move = GPOINTER_TO_UINT (data);
+    ReviewFixture fixture;
+    g_autoptr (OTPEntry) entry = attach_fixture (&fixture);
+    (void) entry;
+    g_assert_true (gtk_widget_grab_focus (win->otp_list));
+    AdwDialog *about = adw_about_dialog_new ();
+    adw_dialog_present (about, GTK_WIDGET (win));
+    settle ();
+    DatabaseData *db = otpclient_application_get_db_data (app);
+    g_assert_true (otpclient_application_begin_database_operation (app, db));
+    adw_dialog_close (about);
+    settle ();
+    g_assert_null (top_dialog ());
+    g_assert_null (gtk_root_get_focus (GTK_ROOT (win)));
+    if (move) {
+        g_assert_true (gtk_widget_grab_focus (win->settings_button));
+        settle ();
+    }
+    otpclient_application_end_database_operation (app, db);
+    settle ();
+    g_assert_true (focus_is_within (move ? win->settings_button : win->otp_list));
+    review_fixture_clear (&fixture);
+}
+
+/* "Back" returns to where the user submitted from. */
+static void
+test_weak_alert_back_restores_focus (gconstpointer data)
+{
+    gboolean enter = GPOINTER_TO_UINT (data);
+    ReviewFixture fixture;
+    g_autoptr (OTPEntry) entry = attach_fixture (&fixture);
+    (void) entry;
+    AdwDialog *dialog = open_password_change ("password");
+    GtkWidget *confirm = row_of (dialog, "Confirm Password");
+    GtkWidget *change = button_of (dialog, "Change Password");
+    if (enter)
+        press_enter (confirm);
+    else
+        click (change);
+    assert_weak_alert_on_top ();
+    click (button_of (top_dialog (), "Back"));
+    g_assert_true (top_dialog () == dialog);
+    g_assert_true (focus_is_within (enter ? confirm : change));
+    g_assert_false (otpclient_application_is_database_operation_in_progress (app));
+    adw_dialog_close (dialog);
+    settle ();
+    review_fixture_clear (&fixture);
+}
+
+/* Locking with the alert up closes both dialogs, submits nothing and frees
+ * the password dialog (nothing holds it for the alert). */
+static void
+test_lock_closes_weak_alert (void)
+{
+    ReviewFixture fixture;
+    g_autoptr (OTPEntry) entry = attach_fixture (&fixture);
+    (void) entry;
+    otpclient_application_set_use_secret_service (app, FALSE);
+    g_assert_true (gtk_widget_grab_focus (win->otp_list));
+    AdwDialog *dialog = open_password_change ("password");
+    click (button_of (dialog, "Change Password"));
+    assert_weak_alert_on_top ();
+    AdwDialog *alert = top_dialog ();
+    g_object_add_weak_pointer (G_OBJECT (dialog), (gpointer *) &dialog);
+    g_object_add_weak_pointer (G_OBJECT (alert), (gpointer *) &alert);
+
+    lock_app_lock (app);
+    settle ();
+    g_assert_null (dialog);
+    g_assert_null (alert);
+    g_assert_cmpuint (n_dialogs (), ==, 1);
+    g_assert_false (otpclient_application_is_database_operation_in_progress (app));
+    AdwDialog *unlock = top_dialog ();
+    g_assert_true (PASSWORD_IS_DIALOG (unlock));
+    g_assert_true (focus_is_within (row_of (unlock, "Password")));
+
+    fill_row (unlock, "Password", "test-password");
+    click (button_of (unlock, "Unlock"));
+    wait_for_unlock ();
+    g_assert_true (focus_is_within (win->otp_list));
+    assert_database_password (fixture.path, "test-password");
+    review_fixture_clear (&fixture);
+}
+
+/* A wrong current password clears the form and leaves the cursor in it,
+ * with or without the weak-password alert in between. */
+static void
+test_rejected_password_keeps_focus (gconstpointer data)
+{
+    gboolean weak = GPOINTER_TO_UINT (data);
+    const gchar *password = weak ? "password" : NEW_PASSWORD;
+    ReviewFixture fixture;
+    g_autoptr (OTPEntry) entry = attach_fixture (&fixture);
+    (void) entry;
+    AdwDialog *dialog = open_password_change (password);
+    fill_row (dialog, "Current Password", "wrong-password");
+    GtkWidget *change = button_of (dialog, "Change Password");
+    click (change);
+    if (weak) {
+        assert_weak_alert_on_top ();
+        click (button_of (top_dialog (), "Use Anyway"));
+    }
+    settle ();
+    g_assert_false (otpclient_application_is_database_operation_in_progress (app));
+    g_assert_true (top_dialog () == dialog);
+    GtkWidget *error = find_widget (GTK_WIDGET (dialog), GTK_TYPE_LABEL, "Current password is incorrect");
+    g_assert_nonnull (error);
+    g_assert_true (gtk_widget_get_visible (error));
+    g_assert_cmpstr (row_text (dialog, "Current Password"), ==, "");
+    g_assert_cmpstr (row_text (dialog, "New Password"), ==, "");
+    g_assert_cmpstr (row_text (dialog, "Confirm Password"), ==, "");
+    g_assert_true (focus_is_within (row_of (dialog, "Current Password")));
+    if (weak) {
+        fill_row (dialog, "Current Password", "test-password");
+        fill_row (dialog, "New Password", password);
+        fill_row (dialog, "Confirm Password", password);
+        click (change);
+        assert_weak_alert_on_top ();
+        click (button_of (top_dialog (), "Back"));
+    }
+    adw_dialog_close (dialog);
+    settle ();
+    assert_database_password (fixture.path, "test-password");
+    review_fixture_clear (&fixture);
+}
+
+/* A dialog that started nothing gives focus back to where it was, even on
+ * a page whose list is disabled. Only a dialog that left a database
+ * operation running hands focus to the page afterwards. */
+static void
+test_dialog_close_restores_focus (void)
+{
+    otpclient_application_set_app_locked (app, FALSE);
+    otpclient_application_set_db_data (app, NULL);
+    g_list_store_remove_all (win->otp_store);
+    otpclient_window_refresh_content_page (win);
+    otpclient_window_set_db_actions_enabled (win, FALSE);
+    gtk_window_present (GTK_WINDOW (win));
+    settle ();
+    g_assert_cmpstr (visible_page (), ==, "no-db");
+    g_assert_false (gtk_widget_is_sensitive (win->otp_list));
+    g_assert_true (gtk_widget_grab_focus (win->settings_button));
+    AdwDialog *alert = adw_alert_dialog_new ("Heading", "Body");
+    adw_alert_dialog_add_response (ADW_ALERT_DIALOG (alert), "close", "Close");
+    adw_dialog_present (alert, GTK_WIDGET (win));
+    settle ();
+    g_assert_false (focus_is_within (win->settings_button));
+    adw_dialog_close (alert);
+    settle ();
+    g_assert_null (top_dialog ());
+    g_assert_true (focus_is_within (win->settings_button));
+}
+
+/* A new database from the no-database page: the dialog, the alert's Back
+ * (writes nothing) and Use Anyway, then the empty page with focus on its
+ * Add button, by click and by Enter. */
+static void
+test_new_database_focus (gconstpointer data)
+{
+    guint mode = GPOINTER_TO_UINT (data); /* 0 strong, 1 weak by click, 2 weak by Enter */
+    const gchar *password = mode == 0 ? NEW_PASSWORD : "password";
+    SavedDbConfig saved;
+    saved_db_config_take (&saved);
+    otpclient_application_set_use_secret_service (app, FALSE);
+    otpclient_application_set_app_locked (app, FALSE);
+    otpclient_application_set_db_data (app, NULL);
+    g_list_store_remove_all (win->otp_store);
+    otpclient_window_refresh_content_page (win);
+    gtk_window_present (GTK_WINDOW (win));
+    settle ();
+    g_assert_cmpstr (visible_page (), ==, "no-db");
+
+    g_autofree gchar *dir = g_dir_make_tmp ("otpclient-new-db-XXXXXX", NULL);
+    g_autofree gchar *path = g_build_filename (dir, "new.enc", NULL);
+    intercept_file_save = TRUE;
+    click (win->no_db_create_button);
+    complete_file_save (path);
+    settle ();
+    AdwDialog *dialog = top_dialog ();
+    g_assert_true (PASSWORD_IS_DIALOG (dialog));
+    g_assert_true (focus_is_within (row_of (dialog, "New Password")));
+    fill_row (dialog, "New Password", password);
+    fill_row (dialog, "Confirm Password", password);
+    GtkWidget *create = button_of (dialog, "Create");
+    if (mode == 2)
+        press_enter (row_of (dialog, "Confirm Password"));
+    else
+        click (create);
+    if (mode != 0) {
+        assert_weak_alert_on_top ();
+        if (mode == 1) {
+            click (button_of (top_dialog (), "Back"));
+            g_assert_true (top_dialog () == dialog);
+            g_assert_false (g_file_test (path, G_FILE_TEST_EXISTS));
+            g_assert_true (focus_is_within (create));
+            click (create);
+            assert_weak_alert_on_top ();
+        }
+        click (button_of (top_dialog (), "Use Anyway"));
+    }
+    settle ();
+    intercept_file_save = FALSE;
+    g_assert_null (top_dialog ());
+    assert_database_password (path, password);
+    g_assert_cmpstr (visible_page (), ==, "empty");
+    g_assert_true (focus_is_within (win->empty_state_add_button));
+    g_assert_false (win->page_focus_pending);
+
+    remove_sidebar_entry (path);
+    otpclient_application_set_db_data (app, NULL);
+    saved_db_config_restore (&saved);
+    remove_fixture_dir (dir);
 }
 
 static void
@@ -1812,7 +2934,7 @@ test_password_change_keyring (gconstpointer data)
     settle ();
 
     DatabaseData *reader = database_data_new (fixture.path, DEFAULT_MEMLOCK_VALUE);
-    reader->key = secure_strdup (fail ? "test-password" : "new-password");
+    reader->key = secure_strdup (fail ? "test-password" : NEW_PASSWORD);
     GError *err = NULL;
     load_db (reader, &err);
     g_assert_no_error (err);
@@ -1822,7 +2944,7 @@ test_password_change_keyring (gconstpointer data)
     guint expected_stores = !fail && !disable_keyring ? 1 : 0;
     g_assert_cmpuint (password_store_calls, ==, expected_stores);
     if (expected_stores != 0) {
-        g_assert_cmpstr (stored_password, ==, "new-password");
+        g_assert_cmpstr (stored_password, ==, NEW_PASSWORD);
         g_assert_cmpstr (stored_password_path, ==, fixture.path);
     }
     if (lock) {
@@ -1911,11 +3033,11 @@ test_quit_waits_for_password_change (gconstpointer data)
     g_assert_cmpuint (password_store_calls, ==, expected_stores);
     g_assert_cmpuint (password_store_completions, ==, expected_stores);
     if (expected_stores != 0) {
-        g_assert_cmpstr (stored_password, ==, "new-password");
+        g_assert_cmpstr (stored_password, ==, NEW_PASSWORD);
         g_assert_cmpstr (stored_password_path, ==, fixture.path);
     }
     DatabaseData *reader = database_data_new (fixture.path, DEFAULT_MEMLOCK_VALUE);
-    reader->key = secure_strdup (write_fails ? "test-password" : "new-password");
+    reader->key = secure_strdup (write_fails ? "test-password" : NEW_PASSWORD);
     GError *err = NULL;
     load_db (reader, &err);
     g_assert_no_error (err);
@@ -1955,6 +3077,9 @@ test_stale_schema_startup (void)
 int
 main (int argc, char **argv)
 {
+    /* GTK's recording accessibility backend instead of none, so tests can
+     * read back what a screen reader would be told. It talks to no bus. */
+    g_setenv ("GTK_A11Y", "test", TRUE);
     g_test_init (&argc, &argv, NULL);
     gint32 memory = 0;
     set_memlock_value (&memory);
@@ -2007,6 +3132,34 @@ main (int argc, char **argv)
     g_test_add_func ("/gui-flows/encryption-operation-lifetime", test_encryption_operation_guards_database_lifetime);
     g_test_add_func ("/gui-flows/encryption-operation-token-actions", test_encryption_operation_blocks_token_actions);
     g_test_add_func ("/gui-flows/encryption-operation-pending-edit", test_encryption_operation_blocks_pending_edit);
+    g_test_add_func ("/gui-flows/weak-password-confirmation", test_weak_password_confirmation);
+    g_test_add_func ("/gui-flows/generate-password", test_generate_password);
+    g_test_add_func ("/gui-flows/weak-alert-guards", test_weak_alert_guards);
+    g_test_add_func ("/gui-flows/weak-alert-window-destroyed", test_weak_alert_window_destroyed);
+    g_test_add_func ("/gui-flows/decrypt-dialog-unchanged", test_decrypt_dialog_unchanged);
+    g_test_add_func ("/gui-flows/generated-password-note", test_generated_password_note);
+    g_test_add_func ("/gui-flows/export-strength-meter", test_export_strength_meter);
+    g_test_add_data_func ("/gui-flows/focus/unlock-dialog-click", GUINT_TO_POINTER (0), test_unlock_dialog_focuses_token_list);
+    g_test_add_data_func ("/gui-flows/focus/unlock-dialog-enter", GUINT_TO_POINTER (1), test_unlock_dialog_focuses_token_list);
+    g_test_add_data_func ("/gui-flows/focus/unlock-dialog-wrong-first", GUINT_TO_POINTER (2), test_unlock_dialog_focuses_token_list);
+    g_test_add_data_func ("/gui-flows/focus/lock-unlock", GUINT_TO_POINTER (0), test_lock_unlock_focuses_token_list);
+    g_test_add_data_func ("/gui-flows/focus/lock-locked-page-unlock", GUINT_TO_POINTER (1), test_lock_unlock_focuses_token_list);
+    g_test_add_data_func ("/gui-flows/focus/lock-unlock-failures-first", GUINT_TO_POINTER (2), test_lock_unlock_focuses_token_list);
+    g_test_add_data_func ("/gui-flows/focus/dialog-closed-during-operation", GUINT_TO_POINTER (FALSE), test_focus_moved_during_operation);
+    g_test_add_data_func ("/gui-flows/focus/moved-during-operation", GUINT_TO_POINTER (TRUE), test_focus_moved_during_operation);
+    g_test_add_data_func ("/gui-flows/focus/password-change-strong", GUINT_TO_POINTER (0), test_password_change_keeps_focus);
+    g_test_add_data_func ("/gui-flows/focus/password-change-weak", GUINT_TO_POINTER (1), test_password_change_keeps_focus);
+    g_test_add_data_func ("/gui-flows/focus/password-change-strong-enter", GUINT_TO_POINTER (2), test_password_change_keeps_focus);
+    g_test_add_data_func ("/gui-flows/focus/password-change-weak-enter", GUINT_TO_POINTER (3), test_password_change_keeps_focus);
+    g_test_add_data_func ("/gui-flows/focus/weak-alert-back-click", GUINT_TO_POINTER (0), test_weak_alert_back_restores_focus);
+    g_test_add_data_func ("/gui-flows/focus/weak-alert-back-enter", GUINT_TO_POINTER (1), test_weak_alert_back_restores_focus);
+    g_test_add_func ("/gui-flows/focus/lock-closes-weak-alert", test_lock_closes_weak_alert);
+    g_test_add_func ("/gui-flows/weak-alert-rows-changed", test_weak_alert_rows_changed);
+    g_test_add_data_func ("/gui-flows/focus/mismatch-new", GINT_TO_POINTER (PASSWORD_MODE_NEW), test_mismatch_focuses_confirm);
+    g_test_add_data_func ("/gui-flows/focus/mismatch-change", GINT_TO_POINTER (PASSWORD_MODE_CHANGE), test_mismatch_focuses_confirm);
+    g_test_add_func ("/gui-flows/focus/decrypt-rejection-unchanged", test_decrypt_rejection_focus_unchanged);
+    g_test_add_data_func ("/gui-flows/focus/rejected-password", GUINT_TO_POINTER (0), test_rejected_password_keeps_focus);
+    g_test_add_data_func ("/gui-flows/focus/rejected-password-weak", GUINT_TO_POINTER (1), test_rejected_password_keeps_focus);
     g_test_add_data_func ("/gui-flows/password-change-keyring", GUINT_TO_POINTER (0), test_password_change_keyring);
     g_test_add_data_func ("/gui-flows/password-change-keyring-locked", GUINT_TO_POINTER (1), test_password_change_keyring);
     g_test_add_data_func ("/gui-flows/password-change-keyring-failed", GUINT_TO_POINTER (3), test_password_change_keyring);
@@ -2019,6 +3172,11 @@ main (int argc, char **argv)
         GUINT_TO_POINTER (2), test_quit_waits_for_password_change);
     g_test_add_data_func ("/gui-flows/quit-password-change-no-keyring",
         GUINT_TO_POINTER (4), test_quit_waits_for_password_change);
+    /* Last in the focus suite: these drop the fixture's database. */
+    g_test_add_func ("/gui-flows/focus/dialog-close-restores-focus", test_dialog_close_restores_focus);
+    g_test_add_data_func ("/gui-flows/focus/new-database-strong", GUINT_TO_POINTER (0), test_new_database_focus);
+    g_test_add_data_func ("/gui-flows/focus/new-database-weak-click", GUINT_TO_POINTER (1), test_new_database_focus);
+    g_test_add_data_func ("/gui-flows/focus/new-database-weak-enter", GUINT_TO_POINTER (2), test_new_database_focus);
     g_test_add_func ("/gui-flows/stale-schema-startup", test_stale_schema_startup);
     int result = g_test_run ();
     gtk_window_destroy (GTK_WINDOW (win));

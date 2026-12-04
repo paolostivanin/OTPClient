@@ -1555,6 +1555,46 @@ focus_visible_page (OTPClientWindow *self)
         self->page_focus_pending = FALSE;
 }
 
+/* Runs when the last dialog is gone.
+ *
+ * The window refuses focus grabs while a dialog is up, and a page often
+ * changes under one: a database created, opened or unlocked from a password
+ * dialog switches the page from that dialog's callback. Land that pending
+ * focus now.
+ *
+ * The dialog host has just tried to hand focus back to the widget that had
+ * it before the first dialog opened, usually the token list. When a
+ * database operation (a password change) has the list disabled, it cannot,
+ * and focus is left on nothing or inside the closing dialog. From inside the
+ * dialog GTK moves it on by itself once the dialog is gone, to the first
+ * header button, and that looks exactly like a place the user chose.
+ * So park it on nothing instead, while the dialog is still there: then GTK
+ * leaves it alone, and when the operation re-enables the list,
+ * otpclient_window_set_db_actions_enabled() can tell "nobody has put focus
+ * anywhere yet" (still nothing: back to the list) from "the user moved it"
+ * (left where the user put it). A dialog closed in any other state keeps
+ * the host's restore. */
+static void
+on_visible_dialog_changed (GObject    *object,
+                           GParamSpec *pspec,
+                           gpointer    user_data)
+{
+    (void) pspec;
+    (void) user_data;
+    OTPClientWindow *self = OTPCLIENT_WINDOW (object);
+    if (adw_application_window_get_visible_dialog (ADW_APPLICATION_WINDOW (self)) != NULL)
+        return;
+    OTPClientApplication *app = OTPCLIENT_APPLICATION (
+        gtk_window_get_application (GTK_WINDOW (self)));
+    GtkWidget *focus = gtk_root_get_focus (GTK_ROOT (self));
+    if (app != NULL && otpclient_application_is_database_operation_in_progress (app) &&
+        (focus == NULL || gtk_widget_get_ancestor (focus, ADW_TYPE_DIALOG) != NULL)) {
+        gtk_root_set_focus (GTK_ROOT (self), NULL);
+        self->restore_focus_after_operation = TRUE;
+    }
+    focus_visible_page (self);
+}
+
 static void
 update_empty_state (OTPClientWindow *self)
 {
@@ -1696,8 +1736,20 @@ otpclient_window_set_db_actions_enabled (OTPClientWindow *self,
         gtk_widget_action_set_enabled (GTK_WIDGET (self), db_actions[i], enabled);
     gtk_widget_set_sensitive (self->otp_list, enabled);
     /* A page shown while its widget was still disabled gets focus now. */
-    if (enabled)
+    if (enabled) {
         focus_visible_page (self);
+        /* Focus parked when a dialog closed during the operation goes back
+         * to the page, if it is still parked. */
+        if (self->restore_focus_after_operation) {
+            self->restore_focus_after_operation = FALSE;
+            if (gtk_root_get_focus (GTK_ROOT (self)) == NULL) {
+                GtkWidget *target = page_primary_widget (
+                    self, gtk_stack_get_visible_child_name (GTK_STACK (self->content_stack)));
+                if (target != NULL)
+                    gtk_widget_grab_focus (target);
+            }
+        }
+    }
     update_bulk_selection_count (self);
     update_quarantine_banner (self);
 }
@@ -5711,6 +5763,9 @@ on_new_db_password_received (const gchar  *current_password,
         (gint) g_list_model_get_n_items (G_LIST_MODEL (self->db_store)) - 1);
 
     on_db_modified (self);
+    /* A database with no tokens adds nothing to the list, so nothing else
+     * moves the page off "no-db". */
+    update_empty_state (self);
     otpclient_window_start_otp_timer (self);
 
     if (db_data->in_memory_json_data != NULL)
@@ -5935,6 +5990,9 @@ on_open_db_password_received (const gchar  *current_password,
     otpclient_window_select_database (self, selected_index);
 
     on_db_modified (self);
+    /* A database with no tokens adds nothing to the list, so nothing else
+     * moves the page off "no-db". */
+    update_empty_state (self);
     otpclient_window_start_otp_timer (self);
 
     if (db_data->in_memory_json_data != NULL)
@@ -6457,6 +6515,7 @@ otpclient_window_init (OTPClientWindow *self)
 
     setup_otp_view (self);
     setup_database_list (self);
+    g_signal_connect (self, "notify::visible-dialog", G_CALLBACK (on_visible_dialog_changed), NULL);
     update_empty_state (self);
 
     /* No DB is loaded yet - keep DB-dependent actions (and the empty-state

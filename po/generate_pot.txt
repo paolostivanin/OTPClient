@@ -21,6 +21,7 @@ $ xgettext --from-code=UTF-8 --keyword=_ --keyword=N_ --keyword=ngettext:1,2 \
     ../src/gui/google-migration.c \
     ../src/gui/gui-misc.c \
     ../src/gui/lock-app.c \
+    ../src/gui/password-strength-widget.c \
     ../src/gui/qrcode-parser.c \
     ../src/gui/tray.c \
     ../src/gui/webcam-scanner.c \

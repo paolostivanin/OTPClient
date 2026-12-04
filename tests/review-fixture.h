@@ -46,7 +46,9 @@ review_fixture_clear (ReviewFixture *fixture)
         g_remove (path);
     }
     if (dir != NULL) g_dir_close (dir);
-    g_rmdir (fixture->dir);
+    /* Everything inside is gone, sidecars included, or a test left
+     * something behind that it should not have. */
+    g_assert_cmpint (g_rmdir (fixture->dir), ==, 0);
     g_free (fixture->dir);
     g_free (fixture->path);
     g_free (fixture->password_path);

@@ -4,6 +4,7 @@
 #include <gcrypt.h>
 #include <string.h>
 #include "password-dialog.h"
+#include "../password-strength-widget.h"
 
 struct _PasswordDialog
 {
@@ -22,8 +23,21 @@ struct _PasswordDialog
     GtkWidget *confirm_row;
     GtkWidget *unlock_button;
     GtkWidget *error_label;
+    /* NEW and CHANGE modes only. */
+    GtkWidget *strength_widget;
+    /* The "Use a Weak Password?" alert while it is up, cleared by a weak
+     * pointer. Submitting again meanwhile does nothing, so a double
+     * activation cannot stack a second alert. */
+    AdwDialog *weak_alert;
+    /* Bumped by every change to any row. The alert remembers the value at
+     * the time it opened, and "Use Anyway" only approves that one. */
+    guint edit_generation;
+    guint weak_alert_generation;
 
     gboolean locked_mode;
+    /* Set when the user chose "Use Anyway" for a very weak password. Any
+     * edit clears it, so the warning comes back for a different password. */
+    gboolean weak_confirmed;
     gboolean disposed;
 };
 
@@ -73,8 +87,74 @@ on_text_changed (GtkEditable    *editable,
                  PasswordDialog *self)
 {
     (void) editable;
+    self->edit_generation++;
+    self->weak_confirmed = FALSE;
     update_unlock_sensitivity (self);
     gtk_widget_set_visible (self->error_label, FALSE);
+}
+
+static void on_unlock_clicked (GtkButton      *button,
+                               PasswordDialog *self);
+
+static void
+forget_weak_alert (PasswordDialog *self)
+{
+    if (self->weak_alert == NULL)
+        return;
+    g_object_remove_weak_pointer (G_OBJECT (self->weak_alert), (gpointer *) &self->weak_alert);
+    self->weak_alert = NULL;
+}
+
+/* Connected with g_signal_connect_object, so it never runs after the dialog
+ * is disposed, and the alert holds no reference that could keep a dialog
+ * with a typed password alive. Lock and Escape answer "back". */
+static void
+on_weak_password_response (AdwAlertDialog *alert,
+                           const gchar    *response,
+                           PasswordDialog *self)
+{
+    /* Only the alert this dialog is waiting on may answer for it. */
+    if (ADW_DIALOG (alert) != self->weak_alert)
+        return;
+    forget_weak_alert (self);
+    /* "Use Anyway" approves the password the alert was about. If any row
+     * changed while it was up, whatever is there now was never reviewed:
+     * the next submission checks it from scratch. An empty password is
+     * never submitted. */
+    if (g_strcmp0 (response, "use") != 0 || sensitive_dialog_is_closed (ADW_DIALOG (self)) ||
+        self->edit_generation != self->weak_alert_generation ||
+        !gtk_widget_get_sensitive (self->unlock_button))
+        return;
+    self->weak_confirmed = TRUE;
+    on_unlock_clicked (NULL, self);
+}
+
+/* Very weak passwords are allowed, but only after an explicit choice: the
+ * database file may be copied off the machine, and a password at this level
+ * falls to an offline guessing attack quickly. */
+static gboolean
+needs_weak_password_confirmation (PasswordDialog *self)
+{
+    if (self->strength_widget == NULL || self->weak_confirmed)
+        return FALSE;
+    if (password_strength_widget_get_strength (PASSWORD_STRENGTH_WIDGET (self->strength_widget))
+        != PWD_STRENGTH_VERY_WEAK)
+        return FALSE;
+
+    AdwAlertDialog *alert = ADW_ALERT_DIALOG (
+        adw_alert_dialog_new (_("Use a Weak Password?"),
+                              _("Anyone who gets a copy of the database file could guess this password quickly.")));
+    adw_alert_dialog_add_responses (alert, "back", _("Back"),
+                                    "use", _("Use Anyway"), NULL);
+    adw_alert_dialog_set_response_appearance (alert, "use", ADW_RESPONSE_DESTRUCTIVE);
+    adw_alert_dialog_set_default_response (alert, "back");
+    adw_alert_dialog_set_close_response (alert, "back");
+    g_signal_connect_object (alert, "response", G_CALLBACK (on_weak_password_response), self, 0);
+    self->weak_alert = ADW_DIALOG (alert);
+    self->weak_alert_generation = self->edit_generation;
+    g_object_add_weak_pointer (G_OBJECT (alert), (gpointer *) &self->weak_alert);
+    adw_dialog_present (ADW_DIALOG (alert), GTK_WIDGET (self));
+    return TRUE;
 }
 
 static void
@@ -83,7 +163,12 @@ on_unlock_clicked (GtkButton      *button,
 {
     (void) button;
 
+    if (self->weak_alert != NULL)
+        return;
+
     const gchar *pwd = gtk_editable_get_text (GTK_EDITABLE (self->password_row));
+    if (pwd == NULL || pwd[0] == '\0')
+        return;
     const gchar *current_pwd = (self->current_password_row != NULL)
         ? gtk_editable_get_text (GTK_EDITABLE (self->current_password_row))
         : NULL;
@@ -95,9 +180,16 @@ on_unlock_clicked (GtkButton      *button,
         {
             gtk_label_set_text (GTK_LABEL (self->error_label), _("Passwords do not match"));
             gtk_widget_set_visible (self->error_label, TRUE);
+            /* The row to fix, not the button that was just clicked. */
+            gtk_widget_grab_focus (self->confirm_row);
             return;
         }
     }
+
+    /* Before anything copies or wipes the entries: the alert's "Use Anyway"
+     * comes back here with the same text still in the rows. */
+    if (needs_weak_password_confirmation (self))
+        return;
 
     /* Copy password into secure memory */
     gsize pwd_len = strlen (pwd);
@@ -167,6 +259,14 @@ on_unlock_clicked (GtkButton      *button,
             gcry_free (secure_current_pwd);
         gcry_free (secure_pwd);
         update_unlock_sensitivity (self);
+        /* With a new password being set, the submit button just went
+         * insensitive with focus on it, which leaves the dialog with no
+         * focus at all. Put the cursor back where the user starts over.
+         * DECRYPT keeps the focus handling it has always had. */
+        if (self->mode == PASSWORD_MODE_NEW)
+            gtk_widget_grab_focus (self->password_row);
+        else if (self->mode == PASSWORD_MODE_CHANGE)
+            gtk_widget_grab_focus (self->current_password_row);
         return;
     }
 
@@ -216,6 +316,7 @@ password_dialog_dispose (GObject *object)
     PasswordDialog *self = PASSWORD_DIALOG (object);
     if (!self->disposed) {
         self->disposed = TRUE;
+        forget_weak_alert (self);
         wipe_editable (self->current_password_row);
         wipe_editable (self->password_row);
         wipe_editable (self->confirm_row);
@@ -386,6 +487,14 @@ password_dialog_new_full (PasswordDialogMode     mode,
     }
 
     gtk_box_append (GTK_BOX (box), self->prefs_group);
+
+    if (mode == PASSWORD_MODE_NEW || mode == PASSWORD_MODE_CHANGE)
+    {
+        self->strength_widget = password_strength_widget_new (self->password_row, self->confirm_row);
+        gtk_box_append (GTK_BOX (box), self->strength_widget);
+        /* Room for the meter and the generator without scrolling. */
+        adw_dialog_set_content_height (ADW_DIALOG (self), 600);
+    }
 
     /* Error label */
     self->error_label = gtk_label_new (NULL);

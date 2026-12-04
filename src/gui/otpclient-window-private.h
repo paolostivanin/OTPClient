@@ -90,6 +90,12 @@ struct _OTPClientWindow
      * focus yet, see focus_visible_page(). */
     gboolean page_focus_pending;
 
+    /* The last dialog closed while a database operation had the token list
+     * disabled, and left focus on nothing. When the operation re-enables
+     * the list, focus goes back to it, unless the user has put it somewhere
+     * in the meantime. See on_visible_dialog_changed(). */
+    gboolean restore_focus_after_operation;
+
     /* Search filter cache: lowered forms of the search box contents, refreshed
      * whenever the filter is invalidated (search text changed / group changed /
      * cross-db load completed). search_filter_func runs once per visible row,
