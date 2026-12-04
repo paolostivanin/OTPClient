@@ -1,6 +1,9 @@
+#define _DEFAULT_SOURCE
 #include <glib.h>
 #include <glib/gstdio.h>
 #include <jansson.h>
+#include <unistd.h>
+#include <sys/stat.h>
 #include "common.h"
 #include "db-common.h"
 #include "gquarks.h"
@@ -659,6 +662,162 @@ test_committed_digest_baseline (void)
     cleanup_db_data (db_data, dir, path);
 }
 
+/* A DatabaseData for a database that does not exist yet, the way the CLI
+ * builds one before --import creates it. */
+static DatabaseData *
+make_new_db_data (gchar **dir_out,
+                  gchar **path_out)
+{
+    GError *err = NULL;
+    gchar *dir = g_dir_make_tmp ("otpclient-db-create-XXXXXX", &err);
+    g_assert_no_error (err);
+    gchar *path = g_build_filename (dir, "test.enc", NULL);
+    DatabaseData *db_data = database_data_new (path, DEFAULT_MEMLOCK_VALUE);
+    db_data->key = secure_strdup ("new-password");
+    *dir_out = dir;
+    *path_out = path;
+    return db_data;
+}
+
+/* No temporary file may survive a create, whether it won or lost. */
+static void
+assert_no_temp_files (const gchar *dir)
+{
+    GDir *d = g_dir_open (dir, 0, NULL);
+    g_assert_nonnull (d);
+    const gchar *name;
+    while ((name = g_dir_read_name (d)) != NULL)
+        g_assert_false (g_str_has_prefix (name, ".test.enc.tmp."));
+    g_dir_close (d);
+}
+
+static void
+write_other_file (const gchar *path,
+                  gpointer     user_data)
+{
+    (void) user_data;
+    g_assert_true (g_file_set_contents (path, "another writer's file", -1, NULL));
+}
+
+static void
+assert_other_file (const gchar *path)
+{
+    g_autofree gchar *contents = NULL;
+    g_assert_true (g_file_get_contents (path, &contents, NULL, NULL));
+    g_assert_cmpstr (contents, ==, "another writer's file");
+}
+
+static void
+assert_loads_with (const gchar *path,
+                   const gchar *password)
+{
+    DatabaseData *check = database_data_new (path, DEFAULT_MEMLOCK_VALUE);
+    check->key = secure_strdup (password);
+    GError *err = NULL;
+    load_db (check, &err);
+    g_assert_no_error (err);
+    g_assert_true (json_is_array (check->in_memory_json_data));
+    g_assert_cmpuint (json_array_size (check->in_memory_json_data), ==, 0);
+    database_data_free (check);
+}
+
+static void
+cleanup_new_db (DatabaseData *db_data,
+                gchar        *dir,
+                gchar        *path)
+{
+    db_test_set_before_publish (NULL, NULL);
+    db_test_set_publish_mode (DB_TEST_PUBLISH_NATIVE);
+    cleanup_db_data (db_data, dir, path);
+}
+
+/* db_create publishes a new database, and never one in place of a file that
+ * is already there or appears while the database is being written, in every
+ * way it can publish: renameat2 (RENAME_NOREPLACE), link() where that is
+ * missing, and an exclusive create where hard links are missing too. */
+static void
+test_db_create (gconstpointer data)
+{
+    DbTestPublishMode mode = GPOINTER_TO_INT (data);
+    gchar *dir, *path;
+    GError *err = NULL;
+
+    /* Nothing there: created, private, and it opens with the password. */
+    DatabaseData *db_data = make_new_db_data (&dir, &path);
+    db_test_set_publish_mode (mode);
+    g_assert_true (db_create (db_data, &err));
+    g_assert_no_error (err);
+    GStatBuf st;
+    g_assert_cmpint (g_lstat (path, &st), ==, 0);
+    g_assert_true (S_ISREG (st.st_mode));
+    g_assert_cmpint (st.st_mode & 0777, ==, 0600);
+    g_assert_true (db_data->has_loaded_file_digest);
+    assert_no_temp_files (dir);
+    assert_loads_with (path, "new-password");
+    cleanup_new_db (db_data, dir, path);
+
+    /* Another writer creates the file after the existence check, right
+     * before the publish: its file stays and the create fails. */
+    db_data = make_new_db_data (&dir, &path);
+    db_test_set_publish_mode (mode);
+    db_test_set_before_publish (write_other_file, NULL);
+    g_assert_false (db_create (db_data, &err));
+    g_assert_error (err, G_FILE_ERROR, G_FILE_ERROR_EXIST);
+    g_clear_error (&err);
+    assert_other_file (path);
+    assert_no_temp_files (dir);
+    g_assert_null (db_data->in_memory_json_data);
+    cleanup_new_db (db_data, dir, path);
+}
+
+/* Existing entries at the path, found before anything is encrypted. A
+ * dangling symlink counts: following it would create a file elsewhere. */
+static void
+test_db_create_existing (void)
+{
+    gchar *dir, *path;
+    GError *err = NULL;
+
+    DatabaseData *db_data = make_new_db_data (&dir, &path);
+    write_other_file (path, NULL);
+    g_assert_false (db_create (db_data, &err));
+    g_assert_error (err, G_FILE_ERROR, G_FILE_ERROR_EXIST);
+    g_clear_error (&err);
+    assert_other_file (path);
+    assert_no_temp_files (dir);
+    cleanup_new_db (db_data, dir, path);
+
+    db_data = make_new_db_data (&dir, &path);
+    g_autofree gchar *target = g_build_filename (dir, "elsewhere", NULL);
+    g_assert_cmpint (symlink (target, path), ==, 0);
+    g_assert_false (db_create (db_data, &err));
+    g_assert_error (err, G_FILE_ERROR, G_FILE_ERROR_EXIST);
+    g_clear_error (&err);
+    g_autofree gchar *link_target = g_file_read_link (path, NULL);
+    g_assert_cmpstr (link_target, ==, target);
+    g_assert_false (g_file_test (target, G_FILE_TEST_EXISTS));
+    assert_no_temp_files (dir);
+    cleanup_new_db (db_data, dir, path);
+}
+
+/* The control for the race above: an ordinary save still replaces whatever
+ * is at the path, so the hook does reach the publish step and only
+ * db_create refuses. */
+static void
+test_update_db_still_replaces (void)
+{
+    gchar *dir, *path;
+    GError *err = NULL;
+    DatabaseData *db_data = make_new_db_data (&dir, &path);
+    db_test_set_before_publish (write_other_file, NULL);
+    update_db (db_data, &err);
+    g_assert_no_error (err);
+    db_test_set_before_publish (NULL, NULL);
+    assert_loads_with (path, "new-password");
+    assert_no_temp_files (dir);
+    cleanup_new_db (db_data, dir, path);
+}
+
 /* Remove the <data home>/otpclient/locks tree, then the data home itself. */
 static void
 cleanup_data_home (const gchar *data_home)
@@ -711,6 +870,11 @@ main (int argc, char **argv)
     g_test_add_func ("/db-transaction/batch-delete-restore", test_batch_delete_restore_is_atomic);
     g_test_add_func ("/db-transaction/import-duplicate-field-order", test_import_duplicate_ignores_field_order);
     g_test_add_func ("/db-transaction/committed-digest-baseline", test_committed_digest_baseline);
+    g_test_add_data_func ("/db-transaction/create/native", GINT_TO_POINTER (DB_TEST_PUBLISH_NATIVE), test_db_create);
+    g_test_add_data_func ("/db-transaction/create/link", GINT_TO_POINTER (DB_TEST_PUBLISH_LINK), test_db_create);
+    g_test_add_data_func ("/db-transaction/create/exclusive-create", GINT_TO_POINTER (DB_TEST_PUBLISH_EXCLUSIVE_CREATE), test_db_create);
+    g_test_add_func ("/db-transaction/create/existing", test_db_create_existing);
+    g_test_add_func ("/db-transaction/create/update-db-still-replaces", test_update_db_still_replaces);
 
     int ret = g_test_run ();
     cleanup_data_home (data_home);

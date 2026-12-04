@@ -12,11 +12,16 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/file.h>
+#include <sys/syscall.h>
 #include "gquarks.h"
 #include "db-common.h"
 #include "file-size.h"
 #include "otp-validation.h"
 #include <cotp.h>
+
+#ifndef RENAME_NOREPLACE
+#define RENAME_NOREPLACE (1 << 0)
+#endif
 
 
 typedef struct {
@@ -36,6 +41,9 @@ static gboolean test_fail_committed_digest = FALSE;
 static gint     test_decrypts_before_failure = -1;
 static gboolean test_force_migration = FALSE;
 static DbTestLockMode test_lock_mode = DB_TEST_LOCK_SUPPORTED;
+static DbTestPublishMode test_publish_mode = DB_TEST_PUBLISH_NATIVE;
+static DbTestBeforePublishFunc test_before_publish = NULL;
+static gpointer test_before_publish_data = NULL;
 
 void
 db_test_set_fail_encrypt (gboolean fail)
@@ -71,6 +79,20 @@ void
 db_test_set_force_migration (gboolean force)
 {
     test_force_migration = force;
+}
+
+void
+db_test_set_publish_mode (DbTestPublishMode mode)
+{
+    test_publish_mode = mode;
+}
+
+void
+db_test_set_before_publish (DbTestBeforePublishFunc func,
+                            gpointer                user_data)
+{
+    test_before_publish = func;
+    test_before_publish_data = user_data;
 }
 
 void
@@ -124,6 +146,7 @@ static gchar    *decrypt_db         (DatabaseData     *db_data,
 
 static gboolean  encrypt_db         (DatabaseData     *db_data,
                                      json_t           *json_data,
+                                     gboolean          create_only,
                                      GError          **err);
 
 static gboolean  backup_db          (const gchar      *path,
@@ -272,6 +295,76 @@ fsync_parent_dir (const gchar *path)
 }
 
 
+/* Header, ciphertext and tag, then fsync. The caller closes fd. */
+static gboolean
+write_database_fd (int           fd,
+                   const guint8 *header,
+                   gsize         header_len,
+                   const guint8 *enc_buf,
+                   gsize         enc_len,
+                   const guint8  tag[TAG_SIZE],
+                   GError      **err)
+{
+    if (!write_all_fd (fd, header, header_len, err) ||
+        !write_all_fd (fd, enc_buf, enc_len, err) ||
+        !write_all_fd (fd, tag, TAG_SIZE, err))
+        return FALSE;
+    if (fsync (fd) != 0) {
+        g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
+                     "Failed to fsync database file: %s", g_strerror (errno));
+        return FALSE;
+    }
+    return TRUE;
+}
+
+
+static void
+set_exists_error (const gchar *path,
+                  GError     **err)
+{
+    g_set_error (err, G_FILE_ERROR, G_FILE_ERROR_EXIST,
+                 "'%s' already exists; nothing was written.", path);
+}
+
+
+/* Moves tmpl to path unless something already exists at path. Returns 0, or
+ * the errno of the step that decided: EEXIST means another file won the race,
+ * anything else that this filesystem can do neither step. */
+static int
+rename_no_replace (const gchar *tmpl,
+                   const gchar *path)
+{
+    gboolean try_rename = TRUE;
+    gboolean try_link = TRUE;
+#ifdef OTPCLIENT_TESTING
+    try_rename = (test_publish_mode == DB_TEST_PUBLISH_NATIVE);
+    try_link = (test_publish_mode != DB_TEST_PUBLISH_EXCLUSIVE_CREATE);
+#endif
+
+#ifdef SYS_renameat2
+    if (try_rename) {
+        if (syscall (SYS_renameat2, AT_FDCWD, tmpl, AT_FDCWD, path, RENAME_NOREPLACE) == 0)
+            return 0;
+        if (errno != EINVAL && errno != ENOSYS && errno != EOPNOTSUPP)
+            return errno;
+    }
+#else
+    (void) try_rename;
+#endif
+
+    /* No RENAME_NOREPLACE here (NFS, older FUSE filesystems). A hard link is
+     * just as exclusive: link() fails with EEXIST rather than replace. */
+    if (try_link) {
+        if (link (tmpl, path) == 0) {
+            g_unlink (tmpl);
+            return 0;
+        }
+        return errno;
+    }
+    return EPERM;
+}
+
+
 static gboolean
 atomic_write_database (const gchar  *path,
                        const guint8 *header,
@@ -279,6 +372,7 @@ atomic_write_database (const gchar  *path,
                        const guint8 *enc_buf,
                        gsize         enc_len,
                        const guint8  tag[TAG_SIZE],
+                       gboolean      create_only,
                        GError      **err)
 {
 #ifdef OTPCLIENT_TESTING
@@ -300,14 +394,7 @@ atomic_write_database (const gchar  *path,
         return FALSE;
     }
 
-    gboolean ok = write_all_fd (fd, header, header_len, err) &&
-                  write_all_fd (fd, enc_buf, enc_len, err) &&
-                  write_all_fd (fd, tag, TAG_SIZE, err);
-    if (ok && fsync (fd) != 0) {
-        g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
-                     "Failed to fsync temporary database file: %s", g_strerror (errno));
-        ok = FALSE;
-    }
+    gboolean ok = write_database_fd (fd, header, header_len, enc_buf, enc_len, tag, err);
     if (close (fd) != 0 && ok) {
         g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
                      "Failed to close temporary database file: %s", g_strerror (errno));
@@ -319,11 +406,61 @@ atomic_write_database (const gchar  *path,
         return FALSE;
     }
 
-    if (g_rename (tmpl, path) != 0) {
-        g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
-                     "Failed to replace database file: %s", g_strerror (errno));
-        g_unlink (tmpl);
-        return FALSE;
+#ifdef OTPCLIENT_TESTING
+    if (test_before_publish != NULL)
+        test_before_publish (path, test_before_publish_data);
+#endif
+
+    if (!create_only) {
+        if (g_rename (tmpl, path) != 0) {
+            g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
+                         "Failed to replace database file: %s", g_strerror (errno));
+            g_unlink (tmpl);
+            return FALSE;
+        }
+    } else {
+        /* A new database must never take the place of a file that appeared
+         * since the caller checked, whoever wrote it: rename() would replace
+         * it without a word. */
+        int publish_errno = rename_no_replace (tmpl, path);
+        if (publish_errno == EEXIST) {
+            g_unlink (tmpl);
+            set_exists_error (path, err);
+            return FALSE;
+        }
+        if (publish_errno != 0) {
+            /* Neither step works on this filesystem. An exclusive create
+             * still never replaces anything; what it gives up is atomicity,
+             * and a crash mid-write can only tear a file that holds nothing
+             * yet. */
+            g_unlink (tmpl);
+            fd = g_open (path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+            if (fd < 0) {
+                if (errno == EEXIST)
+                    set_exists_error (path, err);
+                else
+                    g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
+                                 "Failed to create database file: %s", g_strerror (errno));
+                return FALSE;
+            }
+            GStatBuf created;
+            gboolean have_created = (fstat (fd, &created) == 0);
+            ok = write_database_fd (fd, header, header_len, enc_buf, enc_len, tag, err);
+            if (close (fd) != 0 && ok) {
+                g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
+                             "Failed to close database file: %s", g_strerror (errno));
+                ok = FALSE;
+            }
+            if (!ok) {
+                /* Remove the partial file, but only if it is still the one
+                 * O_EXCL created. */
+                GStatBuf now;
+                if (have_created && g_lstat (path, &now) == 0 &&
+                    now.st_dev == created.st_dev && now.st_ino == created.st_ino)
+                    g_unlink (path);
+                return FALSE;
+            }
+        }
     }
 
     if (!fsync_parent_dir (path)) {
@@ -794,19 +931,18 @@ load_db (DatabaseData    *db_data,
 }
 
 
-void
-update_db (DatabaseData  *db_data,
-           GError       **err)
+static gboolean
+update_db_full (DatabaseData  *db_data,
+                gboolean       create_only,
+                GError       **err)
 {
-    g_return_if_fail (err == NULL || *err == NULL);
-
     gboolean first_run = (db_data->in_memory_json_data == NULL);
     json_t *candidate = first_run ? json_array () : json_deep_copy (db_data->in_memory_json_data);
     if (candidate == NULL) {
         g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
                      "Failed to allocate a database update candidate.");
         restore_live_from_committed (db_data);
-        return;
+        return FALSE;
     }
 
     if (first_run) {
@@ -818,23 +954,33 @@ update_db (DatabaseData  *db_data,
     if (!otp_validate_database_root (candidate, err)) {
         json_decref (candidate);
         restore_live_from_committed (db_data);
-        return;
+        return FALSE;
     }
 
     DbLock lock = { .fd = -1, .path = NULL };
     if (!lock_db (db_data->db_path, &lock, err)) {
         json_decref (candidate);
         restore_live_from_committed (db_data);
-        return;
+        return FALSE;
     }
 
     gboolean exists = g_file_test (db_data->db_path, G_FILE_TEST_EXISTS);
+    if (create_only && exists) {
+        /* Another OTPClient created it while we were waiting for the lock or
+         * the password. The no-replace publish in atomic_write_database
+         * catches writers that never take the lock. */
+        unlock_db (&lock);
+        json_decref (candidate);
+        set_exists_error (db_data->db_path, err);
+        restore_live_from_committed (db_data);
+        return FALSE;
+    }
     if (exists && db_data->has_loaded_file_digest &&
         !loaded_file_digest_matches (db_data, err)) {
         unlock_db (&lock);
         json_decref (candidate);
         restore_live_from_committed (db_data);
-        return;
+        return FALSE;
     }
 
     /* Snapshot the previous generation before overwriting it. Best effort: the
@@ -844,13 +990,13 @@ update_db (DatabaseData  *db_data,
     if (exists)
         backup_previous_generation (db_data->db_path);
 
-    gboolean committed = encrypt_db (db_data, candidate, err);
+    gboolean committed = encrypt_db (db_data, candidate, create_only, err);
     unlock_db (&lock);
 
     if (!committed) {
         json_decref (candidate);
         restore_live_from_committed (db_data);
-        return;
+        return FALSE;
     }
 
     if (db_data->in_memory_json_data != NULL)
@@ -863,6 +1009,27 @@ update_db (DatabaseData  *db_data,
 
     /* The baseline was installed by encrypt_db from the exact committed bytes;
      * nothing to re-read here. */
+    return TRUE;
+}
+
+
+void
+update_db (DatabaseData  *db_data,
+           GError       **err)
+{
+    g_return_if_fail (err == NULL || *err == NULL);
+    update_db_full (db_data, FALSE, err);
+}
+
+
+gboolean
+db_create (DatabaseData  *db_data,
+           GError       **err)
+{
+    g_return_val_if_fail (db_data != NULL, FALSE);
+    g_return_val_if_fail (db_data->in_memory_json_data == NULL, FALSE);
+    g_return_val_if_fail (err == NULL || *err == NULL, FALSE);
+    return update_db_full (db_data, TRUE, err);
 }
 
 
@@ -912,7 +1079,7 @@ db_transaction (DatabaseData   *db_data,
     if (exists)
         backup_previous_generation (db_data->db_path);
 
-    gboolean committed = encrypt_db (db_data, candidate, err);
+    gboolean committed = encrypt_db (db_data, candidate, FALSE, err);
     unlock_db (&lock);
     if (!committed) {
         json_decref (candidate);
@@ -2038,6 +2205,7 @@ install_committed_file_digest (DatabaseData *db_data,
 static gboolean
 encrypt_db (DatabaseData *db_data,
             json_t       *json_data,
+            gboolean      create_only,
             GError      **err)
 {
     g_return_val_if_fail (err == NULL || *err == NULL, FALSE);
@@ -2183,7 +2351,7 @@ encrypt_db (DatabaseData *db_data,
     }
 
     gboolean wrote = atomic_write_database (db_data->db_path, header_data, sizeof (header_data),
-                                            enc_buffer, input_data_len, tag, err);
+                                            enc_buffer, input_data_len, tag, create_only, err);
     if (wrote) {
         /* Baseline the external-modification guard from the exact bytes the
          * atomic commit just wrote. Re-reading the destination (the old

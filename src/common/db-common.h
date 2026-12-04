@@ -171,6 +171,13 @@ void    load_db            (DatabaseData   *db_data,
 void    update_db          (DatabaseData  *db_data,
                             GError       **err);
 
+/* Writes db_data, which must not hold loaded data, as a new database at
+ * db_path. Unlike update_db it never replaces a file: if anything exists at
+ * db_path, now or by the time the write is published, it fails with
+ * G_FILE_ERROR_EXIST and leaves that file alone. */
+gboolean db_create         (DatabaseData  *db_data,
+                            GError       **err);
+
 gboolean db_transaction    (DatabaseData  *db_data,
                             DbMutationFunc mutation,
                             gpointer       user_data,
@@ -232,6 +239,26 @@ void    db_test_set_fail_quarantine_append (gboolean fail);
  * must not be blocked by a stale "Database changed on disk" guard. */
 void    db_test_set_fail_committed_digest  (gboolean fail);
 void    db_test_set_lock_mode         (DbTestLockMode mode);
+
+/* How db_create publishes the new file: NATIVE uses renameat2
+ * (RENAME_NOREPLACE) where the filesystem has it, LINK pretends it does not
+ * (NFS) and goes straight to link(), EXCLUSIVE_CREATE pretends hard links are
+ * missing too (some FUSE filesystems) and writes with O_CREAT | O_EXCL. */
+typedef enum {
+    DB_TEST_PUBLISH_NATIVE = 0,
+    DB_TEST_PUBLISH_LINK,
+    DB_TEST_PUBLISH_EXCLUSIVE_CREATE
+} DbTestPublishMode;
+
+void    db_test_set_publish_mode      (DbTestPublishMode mode);
+
+/* Called with the database path after the temporary file is complete and
+ * right before it is published, so a test can create a file there and lose
+ * or win the race on purpose. NULL to stop. */
+typedef void (*DbTestBeforePublishFunc) (const gchar *path,
+                                         gpointer     user_data);
+void    db_test_set_before_publish    (DbTestBeforePublishFunc func,
+                                       gpointer                user_data);
 
 /* Let `n_successes` decrypts through and fail every one after that, or -1 to
  * stop injecting. Counted rather than a flag because load_db decrypts twice on
