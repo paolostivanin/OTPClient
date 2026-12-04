@@ -76,7 +76,7 @@ otpclient_apply_target_settings(test_review_flows)
 target_compile_definitions(test_review_flows PRIVATE OTPCLIENT_TESTING
         REVIEW_TEST_SOURCE="${PROJECT_SOURCE_DIR}/tests")
 target_include_directories(test_review_flows PRIVATE ${PROJECT_SOURCE_DIR}/src/common)
-target_link_libraries(test_review_flows ${COMMON_LIBS})
+target_link_libraries(test_review_flows ZXCVBN::ZXCVBN ${COMMON_LIBS})
 otpclient_depend_on_test_schema(test_review_flows)
 if(BUILD_CLI)
     target_compile_definitions(test_review_flows PRIVATE REVIEW_CLI_PATH="$<TARGET_FILE:OTPClient-cli>")
@@ -101,7 +101,7 @@ if(BUILD_SEARCH_PROVIDER)
             ${REVIEW_COMMON_SOURCES})
     otpclient_apply_target_settings(test_search_provider_settings)
     target_include_directories(test_search_provider_settings PRIVATE ${PROJECT_SOURCE_DIR}/src/common)
-    target_link_libraries(test_search_provider_settings ${COMMON_LIBS})
+    target_link_libraries(test_search_provider_settings ZXCVBN::ZXCVBN ${COMMON_LIBS})
     otpclient_depend_on_test_schema(test_search_provider_settings)
     if(ISOLATED_SESSION_READY)
         add_test(NAME search_provider_settings COMMAND ${Python3_EXECUTABLE}
@@ -130,7 +130,7 @@ if(BUILD_GUI)
     endif()
     target_include_directories(test_gui_flows PRIVATE ${PROJECT_SOURCE_DIR}/src/common ${PROJECT_SOURCE_DIR}/src/gui)
     target_link_libraries(test_gui_flows PkgConfig::GTK4 PkgConfig::ADWAITA PkgConfig::GDKPIXBUF
-            PkgConfig::ZBAR PkgConfig::PROTOC PkgConfig::LIBQRENCODE ${COMMON_LIBS})
+            PkgConfig::ZBAR PkgConfig::PROTOC PkgConfig::LIBQRENCODE ZXCVBN::ZXCVBN ${COMMON_LIBS})
     otpclient_depend_on_test_schema(test_gui_flows)
     otpclient_use_stale_schema(test_gui_flows)
     if(ENABLE_MINIMIZE_TO_TRAY)
@@ -140,7 +140,7 @@ if(BUILD_GUI)
         target_compile_definitions(test_tray_session PRIVATE OTPCLIENT_TESTING)
         target_include_directories(test_tray_session PRIVATE ${PROJECT_SOURCE_DIR}/src/common ${PROJECT_SOURCE_DIR}/src/gui)
         target_link_libraries(test_tray_session PkgConfig::GTK4 PkgConfig::ADWAITA PkgConfig::GDKPIXBUF
-                PkgConfig::ZBAR PkgConfig::PROTOC PkgConfig::LIBQRENCODE ${COMMON_LIBS})
+                PkgConfig::ZBAR PkgConfig::PROTOC PkgConfig::LIBQRENCODE ZXCVBN::ZXCVBN ${COMMON_LIBS})
         otpclient_depend_on_test_schema(test_tray_session)
         if(ISOLATED_SESSION_READY AND TEST_XVFB)
             foreach(scenario locked-auto-lock-off locked-auto-lock-on
@@ -183,6 +183,18 @@ target_include_directories(test_parse_uri PRIVATE
 )
 target_link_libraries(test_parse_uri ${COMMON_LIBS})
 add_test(NAME parse_uri COMMAND test_parse_uri)
+
+add_executable(test_password_strength
+        test_password_strength.c
+        ${TEST_COMMON_SOURCES}
+        ${PROJECT_SOURCE_DIR}/src/common/password-strength.c
+)
+otpclient_apply_target_settings(test_password_strength)
+target_include_directories(test_password_strength PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/common
+)
+target_link_libraries(test_password_strength ZXCVBN::ZXCVBN ${COMMON_LIBS})
+add_test(NAME password_strength COMMAND test_password_strength)
 
 add_executable(test_otp_validation
 	test_otp_validation.c

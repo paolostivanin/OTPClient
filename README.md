@@ -262,9 +262,12 @@ Make or Ninja, and the development packages for these libraries:
 | uuid                                                | 2.30        |
 | libsecret                                           | 0.20        |
 | qrencode                                            | 4.0.0       |
+| [zxcvbn-c](https://github.com/tsyrogit/zxcvbn-c)    | 2.5         |
 
 GTK, libadwaita, gdk-pixbuf, zbar, protobuf-c, and qrencode are only required
-when `BUILD_GUI=ON`.
+when `BUILD_GUI=ON`. zxcvbn-c, which rates new passwords, is required by the GUI,
+the CLI, and the tests, but not by the search provider. It ships no pkg-config
+file, so CMake looks for `zxcvbn.h` and `libzxcvbn` directly.
 
 The integration tests (`BUILD_TESTING=ON`, the default) additionally use Python 3,
 `dbus-daemon`, and `glib-compile-schemas`; GUI integration tests also use `Xvfb`.

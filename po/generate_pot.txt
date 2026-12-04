@@ -3,7 +3,8 @@ Note for myself, run from the po/ directory.
 CLI:
 $ xgettext --keyword=_ --keyword=N_ --keyword=ngettext:1,2 --add-comments=Translators \
     --package-name=OTPClient -L C -o otpclient-cli.pot \
-    ../src/cli/main.c ../src/cli/exec-action.c ../src/cli/get-data.c
+    ../src/cli/main.c ../src/cli/exec-action.c ../src/cli/get-data.c \
+    ../src/common/password-strength.c
 
 GUI (C sources first, then merge UI files via -j):
 $ xgettext --from-code=UTF-8 --keyword=_ --keyword=N_ --keyword=ngettext:1,2 \
@@ -44,6 +45,7 @@ $ xgettext --from-code=UTF-8 --keyword=_ --keyword=N_ --keyword=ngettext:1,2 \
     ../src/common/gsettings-common.c \
     ../src/common/import-export.c \
     ../src/common/parse-uri.c \
+    ../src/common/password-strength.c \
     ../src/common/secret-schema.c \
     ../src/common/settings-import-export.c \
     ../src/common/twofas.c

@@ -117,6 +117,62 @@ if(BUILD_GUI)
     pkg_check_modules(LIBQRENCODE REQUIRED IMPORTED_TARGET libqrencode>=4.0.0)
 endif()
 
+# Password strength estimation for the GUI, the CLI and the tests that compile
+# every common source. The search provider never sets a password, so it does
+# not link it. zxcvbn-c ships no pkg-config file.
+if(BUILD_GUI OR BUILD_CLI OR BUILD_TESTING)
+    find_path(ZXCVBN_INCLUDE_DIR zxcvbn.h)
+    find_library(ZXCVBN_LIBRARY zxcvbn)
+    if(NOT ZXCVBN_INCLUDE_DIR OR NOT ZXCVBN_LIBRARY)
+        message(FATAL_ERROR "zxcvbn-c was not found (zxcvbn.h and libzxcvbn). Install "
+                "zxcvbn-devel (openSUSE), zxcvbn-c-devel (Fedora) or libzxcvbn-dev "
+                "(Debian, Ubuntu), or build it from https://github.com/tsyrogit/zxcvbn-c. "
+                "Set ZXCVBN_INCLUDE_DIR and ZXCVBN_LIBRARY for a custom location.")
+    endif()
+    # The library uses log() and pow(). A shared libzxcvbn records that
+    # itself, a static libzxcvbn.a does not, so pass libm on explicitly.
+    find_library(ZXCVBN_MATH_LIBRARY m)
+    set(_zxcvbn_link_libs "")
+    if(ZXCVBN_MATH_LIBRARY)
+        list(APPEND _zxcvbn_link_libs "${ZXCVBN_MATH_LIBRARY}")
+    endif()
+    # 2.5 is the oldest release with the match types password-strength.c
+    # relies on; LONG_PWD_MATCH arrived with it. Compile and link a probe so
+    # an older header, or a library that does not link, fails here and not
+    # halfway through the build.
+    include(CheckCSourceCompiles)
+    # A failed probe is cached like a passed one; retry it so installing a
+    # newer zxcvbn-c is enough, without wiping the build directory.
+    if(NOT ZXCVBN_IS_2_5_OR_NEWER)
+        unset(ZXCVBN_IS_2_5_OR_NEWER CACHE)
+    endif()
+    set(CMAKE_REQUIRED_INCLUDES "${ZXCVBN_INCLUDE_DIR}")
+    set(CMAKE_REQUIRED_LIBRARIES "${ZXCVBN_LIBRARY}" ${_zxcvbn_link_libs})
+    check_c_source_compiles("
+        #include <stddef.h>
+        #include <zxcvbn.h>
+        int main (void) {
+            ZxcMatch_t *info = NULL;
+            int long_pwd = LONG_PWD_MATCH;
+            double bits = ZxcvbnMatch (\"probe\", NULL, &info);
+            ZxcvbnFreeInfo (info);
+            return (bits < 0.0) + (long_pwd < 0);
+        }" ZXCVBN_IS_2_5_OR_NEWER)
+    unset(CMAKE_REQUIRED_INCLUDES)
+    unset(CMAKE_REQUIRED_LIBRARIES)
+    if(NOT ZXCVBN_IS_2_5_OR_NEWER)
+        message(FATAL_ERROR "zxcvbn-c 2.5 or newer is required. Found the header in "
+                "${ZXCVBN_INCLUDE_DIR} and the library ${ZXCVBN_LIBRARY}, but a test "
+                "program using LONG_PWD_MATCH did not compile and link against them "
+                "(the CMake configure log in CMakeFiles has the compiler output).")
+    endif()
+    add_library(ZXCVBN::ZXCVBN UNKNOWN IMPORTED)
+    set_target_properties(ZXCVBN::ZXCVBN PROPERTIES
+            IMPORTED_LOCATION "${ZXCVBN_LIBRARY}"
+            INTERFACE_INCLUDE_DIRECTORIES "${ZXCVBN_INCLUDE_DIR}"
+            INTERFACE_LINK_LIBRARIES "${_zxcvbn_link_libs}")
+endif()
+
 set(COMMON_LIBS
         PkgConfig::GCRYPT
         PkgConfig::COTP
@@ -146,6 +202,7 @@ if(BUILD_GUI)
             PkgConfig::ZBAR
             PkgConfig::PROTOC
             PkgConfig::LIBQRENCODE
+            ZXCVBN::ZXCVBN
             ${COMMON_LIBS}
     )
     set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "otpclient")
@@ -174,6 +231,7 @@ if(BUILD_CLI)
     add_subdirectory(src/cli)
     otpclient_apply_target_settings(${PROJECT_NAME}-cli)
     target_link_libraries(${PROJECT_NAME}-cli
+            ZXCVBN::ZXCVBN
             ${COMMON_LIBS}
     )
     set_target_properties(${PROJECT_NAME}-cli PROPERTIES OUTPUT_NAME "otpclient-cli")
