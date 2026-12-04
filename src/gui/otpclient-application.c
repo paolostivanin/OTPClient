@@ -936,8 +936,10 @@ on_unlock_done (GObject      *source_object,
             return;
         }
 
-        /* Show password dialog again on wrong password */
-        if (err->code == BAD_TAG_ERRCODE)
+        /* Show password dialog again on wrong password. Match the domain
+         * too: load_db can also return GIO errors, and G_IO_ERROR_TOO_MANY_LINKS
+         * shares BAD_TAG_ERRCODE's numeric value. */
+        if (g_error_matches (err, bad_tag_gquark (), BAD_TAG_ERRCODE))
         {
             /* Belt-and-braces: drop any cached derived key so a stale entry
              * (e.g. from a prior successful unlock with a since-changed file)
