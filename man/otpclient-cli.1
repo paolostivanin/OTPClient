@@ -79,6 +79,15 @@ Import tokens from a backup file. Requires
 .B \-\-type
 and
 .BR \-\-file .
+If the database file does not exist yet, it is created. When standard input
+is a terminal, the new password is asked twice and must match; with
+.B \-\-password-file
+or piped input it is read once. A weak password prints a warning on stderr
+but is accepted. A new password may be at most 511 bytes long and must not
+contain a NUL byte; a longer line is refused rather than cut short. The file
+to import is checked before any password is asked for, and an existing file
+at the database path is never overwritten, even one that appears while the
+password is being typed.
 .TP
 .B \-\-export
 Export tokens to a backup file. Requires

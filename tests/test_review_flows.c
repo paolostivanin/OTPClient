@@ -1,5 +1,16 @@
+#define _GNU_SOURCE
 #include <glib.h>
+#include <glib/gstdio.h>
+#include <glib-unix.h>
 #include <string.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdlib.h>
+#include <termios.h>
+#include <signal.h>
+#include <unistd.h>
+#include <sys/wait.h>
 #include "review-fixture.h"
 #include "import-export.h"
 #include "get-providers-data.h"
@@ -212,6 +223,600 @@ test_cli_output_and_import (void)
     g_free (err);
     review_fixture_clear (&fixture);
 }
+
+/* --import onto a missing database creates it. Input that is not a terminal,
+ * here --password-file, is read once without the confirmation prompt, and a
+ * weak password only warns: scripts keep working. */
+static void
+test_cli_create_database (void)
+{
+    ReviewFixture fixture;
+    review_fixture_init (&fixture);
+    g_autofree gchar *input = g_build_filename (fixture.dir, "import.txt", NULL);
+    g_assert_true (g_file_set_contents (input, "otpauth://totp/bob?secret=JBSWY3DPEHPK3PXP\n", -1, NULL));
+    g_autofree gchar *created = g_build_filename (fixture.dir, "created.enc", NULL);
+    const gchar *args[] = {
+        REVIEW_CLI_PATH, "--database", created, "--password-file", fixture.password_path,
+        "--import", "--type", "freeotpplus_plain", "--file", input, NULL
+    };
+    g_autofree gchar *out = NULL;
+    g_autofree gchar *err_out = NULL;
+    gint status;
+    GError *err = NULL;
+    g_assert_true (g_spawn_sync (NULL, (gchar **) args, NULL, 0, NULL, NULL,
+                                 &out, &err_out, &status, &err));
+    g_assert_no_error (err);
+    if (!g_spawn_check_wait_status (status, NULL))
+        g_test_message ("CLI status %d, stderr: %s, stdout: %s", status, err_out, out);
+    g_assert_true (g_spawn_check_wait_status (status, NULL));
+    g_assert_nonnull (strstr (out, "created successfully"));
+    /* "test-password" is two dictionary words. */
+    g_assert_nonnull (strstr (err_out, "this password is very weak"));
+    g_assert_nonnull (strstr (err_out, "Tip: "));
+
+    DatabaseData *reader = database_data_new (created, DEFAULT_MEMLOCK_VALUE);
+    reader->key = secure_strdup ("test-password");
+    load_db (reader, &err);
+    g_assert_no_error (err);
+    g_assert_cmpuint (json_array_size (reader->in_memory_json_data), ==, 1);
+    database_data_free (reader);
+    review_fixture_clear (&fixture);
+}
+
+/* ---- The CLI on a real terminal. A pseudo-terminal stands in for the
+ * user's: the CLI sees isatty() on stdin, prints its prompts there and turns
+ * echo off while reading. ---- */
+
+typedef struct {
+    gint status;
+    GString *tty;     /* everything the CLI printed on the terminal */
+    GString *err;     /* its stderr, kept apart */
+} CliRun;
+
+static void
+cli_run_clear (CliRun *run)
+{
+    g_string_free (run->tty, TRUE);
+    g_string_free (run->err, TRUE);
+}
+
+static gboolean
+drain (int fd, GString *into)
+{
+    gchar buf[512];
+    ssize_t n = read (fd, buf, sizeof buf);
+    if (n > 0) {
+        g_string_append_len (into, buf, n);
+        return TRUE;
+    }
+    /* EIO on the master: every slave descriptor is closed, the CLI is gone. */
+    return n < 0 && (errno == EAGAIN || errno == EINTR);
+}
+
+static gboolean
+echo_is_off (int master)
+{
+    struct termios t;
+    return tcgetattr (master, &t) == 0 && (t.c_lflag & ECHO) == 0;
+}
+
+/* Called at each prompt, once echo is off and right before the answer is
+ * typed: the CLI is blocked reading the password. */
+typedef void (*AtPromptFunc) (GPid pid, guint index, gpointer user_data);
+
+/* Runs the CLI with its stdin and stdout on a pseudo-terminal. For each
+ * answer, waits for its prompt and for the CLI to switch echo off (it
+ * flushes pending input when it does, so typing early would be lost), then
+ * types the answer and Enter. NULL prompts: answer nothing. child_setup runs
+ * in the child before exec, at_prompt in the test at each prompt. */
+static void
+run_cli_on_tty_full (const gchar * const *args,
+                     const gchar * const *prompts,
+                     const gchar * const *answers,
+                     GSpawnChildSetupFunc  child_setup,
+                     AtPromptFunc          at_prompt,
+                     gpointer              user_data,
+                     CliRun               *run)
+{
+    run->tty = g_string_new (NULL);
+    run->err = g_string_new (NULL);
+    int master = posix_openpt (O_RDWR | O_NOCTTY | O_CLOEXEC);
+    g_assert_cmpint (master, >=, 0);
+    g_assert_cmpint (grantpt (master), ==, 0);
+    g_assert_cmpint (unlockpt (master), ==, 0);
+    int slave = g_open (ptsname (master), O_RDWR | O_NOCTTY | O_CLOEXEC, 0);
+    g_assert_cmpint (slave, >=, 0);
+    int err_pipe[2];
+    g_assert_true (g_unix_open_pipe (err_pipe, FD_CLOEXEC, NULL));
+    g_assert_cmpint (fcntl (master, F_SETFL, O_NONBLOCK), ==, 0);
+    g_assert_cmpint (fcntl (err_pipe[0], F_SETFL, O_NONBLOCK), ==, 0);
+
+    GPid pid;
+    GError *error = NULL;
+    g_assert_true (g_spawn_async_with_fds (NULL, (gchar **) args, NULL, G_SPAWN_DO_NOT_REAP_CHILD,
+                                           child_setup, NULL, &pid, slave, slave, err_pipe[1], &error));
+    g_assert_no_error (error);
+    close (slave);
+    close (err_pipe[1]);
+
+    gsize searched = 0;
+    guint next = 0;
+    gboolean tty_open = TRUE, err_open = TRUE;
+    gint64 deadline = g_get_monotonic_time () + 30 * G_USEC_PER_SEC;
+    while ((tty_open || err_open) && g_get_monotonic_time () < deadline) {
+        struct pollfd fds[2] = {
+            { tty_open ? master : -1, POLLIN, 0 },
+            { err_open ? err_pipe[0] : -1, POLLIN, 0 },
+        };
+        poll (fds, 2, 20);
+        if (tty_open && (fds[0].revents & (POLLIN | POLLHUP | POLLERR)))
+            tty_open = drain (master, run->tty);
+        if (err_open && (fds[1].revents & (POLLIN | POLLHUP | POLLERR)))
+            err_open = drain (err_pipe[0], run->err);
+        if (prompts != NULL && prompts[next] != NULL && tty_open) {
+            const gchar *at = strstr (run->tty->str + searched, prompts[next]);
+            if (at != NULL && echo_is_off (master)) {
+                searched = (gsize) (at - run->tty->str) + strlen (prompts[next]);
+                if (at_prompt != NULL)
+                    at_prompt (pid, next, user_data);
+                g_autofree gchar *line = g_strconcat (answers[next], "\n", NULL);
+                g_assert_cmpint (write (master, line, strlen (line)), ==, (gssize) strlen (line));
+                next++;
+            }
+        }
+    }
+    g_assert_false (tty_open || err_open);
+    g_assert_cmpint (waitpid (pid, &run->status, 0), ==, pid);
+    g_spawn_close_pid (pid);
+    close (master);
+    close (err_pipe[0]);
+    if (prompts != NULL && prompts[next] != NULL)
+        g_test_message ("CLI never asked \"%s\". Terminal: %s\nStderr: %s",
+                        prompts[next], run->tty->str, run->err->str);
+    g_assert_true (prompts == NULL || prompts[next] == NULL);
+}
+
+static void
+run_cli_on_tty (const gchar * const *args,
+                const gchar * const *prompts,
+                const gchar * const *answers,
+                CliRun              *run)
+{
+    run_cli_on_tty_full (args, prompts, answers, NULL, NULL, NULL, run);
+}
+
+/* Runs the CLI with input_len bytes of input on a pipe as stdin, so no
+ * terminal at all. run->tty receives its stdout. */
+static void
+run_cli_piped (const gchar * const *args,
+               const gchar         *input,
+               gsize                input_len,
+               CliRun              *run)
+{
+    gint in_fd, out_fd, err_fd;
+    GPid pid;
+    GError *error = NULL;
+    g_assert_true (g_spawn_async_with_pipes (NULL, (gchar **) args, NULL, G_SPAWN_DO_NOT_REAP_CHILD,
+                                             NULL, NULL, &pid, &in_fd, &out_fd, &err_fd, &error));
+    g_assert_no_error (error);
+    g_assert_cmpint (write (in_fd, input, input_len), ==, (gssize) input_len);
+    close (in_fd);
+    g_autoptr (GIOChannel) out_ch = g_io_channel_unix_new (out_fd);
+    g_autoptr (GIOChannel) err_ch = g_io_channel_unix_new (err_fd);
+    g_io_channel_set_close_on_unref (out_ch, TRUE);
+    g_io_channel_set_close_on_unref (err_ch, TRUE);
+    gchar *out = NULL, *err_out = NULL;
+    gsize out_len = 0, err_len = 0;
+    g_assert_cmpint (g_io_channel_read_to_end (out_ch, &out, &out_len, NULL), ==, G_IO_STATUS_NORMAL);
+    g_assert_cmpint (g_io_channel_read_to_end (err_ch, &err_out, &err_len, NULL), ==, G_IO_STATUS_NORMAL);
+    g_assert_cmpint (waitpid (pid, &run->status, 0), ==, pid);
+    g_spawn_close_pid (pid);
+    run->tty = g_string_new_len (out, out_len);
+    run->err = g_string_new_len (err_out, err_len);
+    g_free (out);
+    g_free (err_out);
+}
+
+static void
+assert_db_password (const gchar *path, const gchar *password, guint tokens)
+{
+    DatabaseData *reader = database_data_new (path, DEFAULT_MEMLOCK_VALUE);
+    reader->key = secure_strdup (password);
+    GError *err = NULL;
+    load_db (reader, &err);
+    g_assert_no_error (err);
+    g_assert_cmpuint (json_array_size (reader->in_memory_json_data), ==, tokens);
+    database_data_free (reader);
+}
+
+#define CHOOSE_PROMPT  "Choose a password for the new database: "
+#define CONFIRM_PROMPT "Confirm the password: "
+#define STRONG_PASSWORD "Tq7-vN2k-Lp9x-Rw4m"
+
+/* On a terminal: asked twice, created only when both match, and a weak
+ * password is warned about but accepted. */
+static void
+test_cli_create_database_tty (gconstpointer data)
+{
+    guint mode = GPOINTER_TO_UINT (data); /* 0 weak, 1 strong, 2 mismatch, 3 empty confirmation */
+    ReviewFixture fixture;
+    review_fixture_init (&fixture);
+    g_autofree gchar *input = g_build_filename (fixture.dir, "import.txt", NULL);
+    g_assert_true (g_file_set_contents (input, "otpauth://totp/bob?secret=JBSWY3DPEHPK3PXP\n", -1, NULL));
+    g_autofree gchar *created = g_build_filename (fixture.dir, "created.enc", NULL);
+    const gchar *args[] = {
+        REVIEW_CLI_PATH, "--database", created,
+        "--import", "--type", "freeotpplus_plain", "--file", input, NULL
+    };
+    const gchar *password = mode == 1 ? STRONG_PASSWORD : "hunter2";
+    const gchar *confirmation = mode == 2 ? "hunter3" : mode == 3 ? "" : password;
+    const gchar *prompts[] = { CHOOSE_PROMPT, CONFIRM_PROMPT, NULL };
+    const gchar *answers[] = { password, confirmation, NULL };
+    CliRun run;
+    run_cli_on_tty (args, prompts, answers, &run);
+    /* Echo was off: nothing typed shows on the terminal. */
+    g_assert_null (strstr (run.tty->str, "hunter"));
+    g_assert_null (strstr (run.tty->str, STRONG_PASSWORD));
+
+    if (mode >= 2) {
+        g_assert_false (g_spawn_check_wait_status (run.status, NULL));
+        g_assert_cmpstr (run.err->str, ==, mode == 2 ? "Passwords do not match.\n"
+                                                     : "Empty password not allowed\n");
+        g_assert_false (g_file_test (created, G_FILE_TEST_EXISTS));
+    } else {
+        if (!g_spawn_check_wait_status (run.status, NULL))
+            g_test_message ("Terminal: %s\nStderr: %s", run.tty->str, run.err->str);
+        g_assert_true (g_spawn_check_wait_status (run.status, NULL));
+        g_assert_nonnull (strstr (run.tty->str, "created successfully"));
+        if (mode == 0) {
+            g_assert_nonnull (strstr (run.err->str, "Warning: this password is very weak."));
+            g_assert_nonnull (strstr (run.err->str, "Tip: "));
+        } else {
+            g_assert_null (strstr (run.err->str, "weak"));
+            g_assert_null (strstr (run.err->str, "Tip: "));
+        }
+        assert_db_password (created, password, 1);
+    }
+    cli_run_clear (&run);
+    review_fixture_clear (&fixture);
+}
+
+/* What does not change on a terminal: an existing database asks once with
+ * the decryption prompt, --password-file is read once without a prompt, and
+ * an import file that cannot be read fails before any prompt, without a
+ * database: missing, unreadable, or a symlink (every importer refuses
+ * those). */
+static void
+test_cli_tty_single_prompt (gconstpointer data)
+{
+    /* 0 existing database, 1 --password-file, 2 missing import file,
+     * 3 unreadable import file, 4 import file is a symlink */
+    guint mode = GPOINTER_TO_UINT (data);
+    if (mode == 3 && geteuid () == 0) {
+        g_test_skip ("root can read a mode 000 file");
+        return;
+    }
+    ReviewFixture fixture;
+    review_fixture_init (&fixture);
+    g_autofree gchar *input = g_build_filename (fixture.dir, "import.txt", NULL);
+    g_autofree gchar *real_input = g_build_filename (fixture.dir, "real-import.txt", NULL);
+    if (mode == 4) {
+        g_assert_true (g_file_set_contents (real_input, "otpauth://totp/bob?secret=JBSWY3DPEHPK3PXP\n", -1, NULL));
+        g_assert_cmpint (symlink (real_input, input), ==, 0);
+    } else if (mode != 2) {
+        g_assert_true (g_file_set_contents (input, "otpauth://totp/bob?secret=JBSWY3DPEHPK3PXP\n", -1, NULL));
+    }
+    if (mode == 3)
+        g_assert_cmpint (g_chmod (input, 0), ==, 0);
+    g_autofree gchar *created = g_build_filename (fixture.dir, "created.enc", NULL);
+    const gchar *db = mode == 0 ? fixture.path : created;
+    g_autoptr (GPtrArray) args = g_ptr_array_new ();
+    g_ptr_array_add (args, (gpointer) REVIEW_CLI_PATH);
+    g_ptr_array_add (args, (gpointer) "--database");
+    g_ptr_array_add (args, (gpointer) db);
+    if (mode == 1) {
+        g_ptr_array_add (args, (gpointer) "--password-file");
+        g_ptr_array_add (args, fixture.password_path);
+    }
+    const gchar *rest[] = { "--import", "--type", "freeotpplus_plain", "--file", input, NULL };
+    for (guint i = 0; rest[i] != NULL; i++)
+        g_ptr_array_add (args, (gpointer) rest[i]);
+    g_ptr_array_add (args, NULL);
+    const gchar *prompts[] = { "Type the DB decryption password: ", NULL };
+    const gchar *answers[] = { "test-password", NULL };
+    CliRun run;
+    run_cli_on_tty ((const gchar * const *) args->pdata, mode == 0 ? prompts : NULL, answers, &run);
+    g_assert_null (strstr (run.tty->str, CHOOSE_PROMPT));
+    g_assert_null (strstr (run.tty->str, CONFIRM_PROMPT));
+    if (mode >= 2) {
+        g_assert_false (g_spawn_check_wait_status (run.status, NULL));
+        g_assert_nonnull (strstr (run.err->str, "Cannot read the file to import: "));
+        const gchar *reason = mode == 2 ? "No such file" : mode == 3 ? "Permission denied" : "is a symlink";
+        if (strstr (run.err->str, reason) == NULL)
+            g_test_message ("Stderr: %s", run.err->str);
+        g_assert_nonnull (strstr (run.err->str, reason));
+        g_assert_null (strstr (run.tty->str, "password"));
+        g_assert_false (g_file_test (created, G_FILE_TEST_EXISTS));
+        if (mode == 3)
+            g_assert_cmpint (g_chmod (input, 0600), ==, 0);
+    } else {
+        if (!g_spawn_check_wait_status (run.status, NULL))
+            g_test_message ("Terminal: %s\nStderr: %s", run.tty->str, run.err->str);
+        g_assert_true (g_spawn_check_wait_status (run.status, NULL));
+        g_assert_nonnull (strstr (run.tty->str, "Added: 1"));
+        assert_db_password (db, "test-password", mode == 0 ? 2 : 1);
+        if (mode == 0)
+            g_assert_null (strstr (run.err->str, "weak"));
+    }
+    cli_run_clear (&run);
+    review_fixture_clear (&fixture);
+}
+
+/* Piped input is read once, with no prompt: an empty line is refused, a
+ * strong password creates the database without a warning. */
+static void
+test_cli_create_database_piped (gconstpointer data)
+{
+    gboolean empty = GPOINTER_TO_UINT (data);
+    ReviewFixture fixture;
+    review_fixture_init (&fixture);
+    g_autofree gchar *input = g_build_filename (fixture.dir, "import.txt", NULL);
+    g_assert_true (g_file_set_contents (input, "otpauth://totp/bob?secret=JBSWY3DPEHPK3PXP\n", -1, NULL));
+    g_autofree gchar *created = g_build_filename (fixture.dir, "created.enc", NULL);
+    const gchar *args[] = {
+        REVIEW_CLI_PATH, "--database", created,
+        "--import", "--type", "freeotpplus_plain", "--file", input, NULL
+    };
+    gint in_fd, out_fd, err_fd;
+    GPid pid;
+    GError *error = NULL;
+    g_assert_true (g_spawn_async_with_pipes (NULL, (gchar **) args, NULL, G_SPAWN_DO_NOT_REAP_CHILD,
+                                             NULL, NULL, &pid, &in_fd, &out_fd, &err_fd, &error));
+    g_assert_no_error (error);
+    const gchar *line = empty ? "\n" : STRONG_PASSWORD "\n";
+    g_assert_cmpint (write (in_fd, line, strlen (line)), ==, (gssize) strlen (line));
+    close (in_fd);
+    g_autoptr (GIOChannel) out_ch = g_io_channel_unix_new (out_fd);
+    g_autoptr (GIOChannel) err_ch = g_io_channel_unix_new (err_fd);
+    g_io_channel_set_close_on_unref (out_ch, TRUE);
+    g_io_channel_set_close_on_unref (err_ch, TRUE);
+    g_autofree gchar *out = NULL;
+    g_autofree gchar *err_out = NULL;
+    g_assert_cmpint (g_io_channel_read_to_end (out_ch, &out, NULL, NULL), ==, G_IO_STATUS_NORMAL);
+    g_assert_cmpint (g_io_channel_read_to_end (err_ch, &err_out, NULL, NULL), ==, G_IO_STATUS_NORMAL);
+    gint status;
+    g_assert_cmpint (waitpid (pid, &status, 0), ==, pid);
+    g_spawn_close_pid (pid);
+    g_assert_null (strstr (out, CHOOSE_PROMPT));
+    g_assert_null (strstr (out, CONFIRM_PROMPT));
+    if (empty) {
+        g_assert_false (g_spawn_check_wait_status (status, NULL));
+        g_assert_cmpstr (err_out, ==, "Empty password not allowed\n");
+        g_assert_false (g_file_test (created, G_FILE_TEST_EXISTS));
+    } else {
+        g_assert_true (g_spawn_check_wait_status (status, NULL));
+        g_assert_null (strstr (err_out, "weak"));
+        g_assert_null (strstr (err_out, "Tip: "));
+        assert_db_password (created, STRONG_PASSWORD, 1);
+    }
+    review_fixture_clear (&fixture);
+}
+
+/* A 511-byte password from a pattern that is not one repeated character. */
+static gchar *
+long_password (gsize len)
+{
+    gchar *pwd = g_malloc (len + 1);
+    for (gsize i = 0; i < len; i++)
+        pwd[i] = "Tq7vN2kLp9xRw4m"[i % 15];
+    pwd[len] = '\0';
+    return pwd;
+}
+
+/* Creating a database reads the password strictly, piped or not: a line
+ * longer than the 511 bytes the reader holds, or one with a NUL byte, is
+ * refused instead of cut down to something the user never typed. The exact
+ * limit still works, and a CR before the newline is not counted. */
+static void
+test_cli_create_database_strict (gconstpointer data)
+{
+    /* 0 exactly 511 bytes, 1 512 bytes, 2 511 bytes + CRLF,
+     * 3 510 bytes + CR + CRLF (the first CR is part of the password),
+     * 4 embedded NUL */
+    guint mode = GPOINTER_TO_UINT (data);
+    ReviewFixture fixture;
+    review_fixture_init (&fixture);
+    g_autofree gchar *import = g_build_filename (fixture.dir, "import.txt", NULL);
+    g_assert_true (g_file_set_contents (import, "otpauth://totp/bob?secret=JBSWY3DPEHPK3PXP\n", -1, NULL));
+    g_autofree gchar *created = g_build_filename (fixture.dir, "created.enc", NULL);
+    const gchar *args[] = {
+        REVIEW_CLI_PATH, "--database", created,
+        "--import", "--type", "freeotpplus_plain", "--file", import, NULL
+    };
+    g_autofree gchar *pwd511 = long_password (511);
+    g_autofree gchar *pwd510 = long_password (510);
+    g_autoptr (GString) input = g_string_new (NULL);
+    g_autofree gchar *expected = NULL;
+    switch (mode) {
+        case 0:
+            g_string_append_printf (input, "%s\n", pwd511);
+            expected = g_strdup (pwd511);
+            break;
+        case 1:
+            g_string_append_printf (input, "%sX\n", pwd511);
+            break;
+        case 2:
+            g_string_append_printf (input, "%s\r\n", pwd511);
+            expected = g_strdup (pwd511);
+            break;
+        case 3:
+            g_string_append_printf (input, "%s\r\r\n", pwd510);
+            expected = g_strconcat (pwd510, "\r", NULL);
+            break;
+        default:
+            g_string_append_len (input, "Tq7-vN2k\0-Lp9x-Rw4m\n", 20);
+            break;
+    }
+    CliRun run;
+    run_cli_piped (args, input->str, input->len, &run);
+    g_assert_null (strstr (run.err->str, "truncated"));
+    if (expected != NULL) {
+        if (!g_spawn_check_wait_status (run.status, NULL))
+            g_test_message ("Stdout: %s\nStderr: %s", run.tty->str, run.err->str);
+        g_assert_true (g_spawn_check_wait_status (run.status, NULL));
+        assert_db_password (created, expected, 1);
+    } else {
+        g_assert_false (g_spawn_check_wait_status (run.status, NULL));
+        g_assert_cmpstr (run.err->str, ==, mode == 4
+                         ? "The password contains a NUL byte, which is not allowed.\n"
+                         : "The password is longer than 511 bytes. Choose a shorter one.\n");
+        g_assert_false (g_file_test (created, G_FILE_TEST_EXISTS));
+    }
+    cli_run_clear (&run);
+    review_fixture_clear (&fixture);
+}
+
+/* On a terminal, two 512-byte entries that differ only in their last byte
+ * used to be cut to the same 511 bytes and accepted. The first one is
+ * refused now, before the confirmation is asked for. */
+static void
+test_cli_create_database_tty_too_long (void)
+{
+    ReviewFixture fixture;
+    review_fixture_init (&fixture);
+    g_autofree gchar *import = g_build_filename (fixture.dir, "import.txt", NULL);
+    g_assert_true (g_file_set_contents (import, "otpauth://totp/bob?secret=JBSWY3DPEHPK3PXP\n", -1, NULL));
+    g_autofree gchar *created = g_build_filename (fixture.dir, "created.enc", NULL);
+    const gchar *args[] = {
+        REVIEW_CLI_PATH, "--database", created,
+        "--import", "--type", "freeotpplus_plain", "--file", import, NULL
+    };
+    g_autofree gchar *pwd511 = long_password (511);
+    g_autofree gchar *first = g_strconcat (pwd511, "A", NULL);
+    const gchar *prompts[] = { CHOOSE_PROMPT, NULL };
+    const gchar *answers[] = { first, NULL };
+    CliRun run;
+    run_cli_on_tty (args, prompts, answers, &run);
+    g_assert_false (g_spawn_check_wait_status (run.status, NULL));
+    g_assert_null (strstr (run.tty->str, CONFIRM_PROMPT));
+    g_assert_cmpstr (run.err->str, ==, "The password is longer than 511 bytes. Choose a shorter one.\n");
+    g_assert_false (g_file_test (created, G_FILE_TEST_EXISTS));
+    cli_run_clear (&run);
+    review_fixture_clear (&fixture);
+}
+
+/* An existing database keeps the old reader: a longer line is cut at 511
+ * bytes with a warning, so a password that was always entered that way
+ * still opens the database. */
+static void
+test_cli_existing_database_truncates (void)
+{
+    ReviewFixture fixture;
+    review_fixture_init (&fixture);
+    g_autofree gchar *pwd511 = long_password (511);
+    gcry_free (fixture.db->key);
+    fixture.db->key = secure_strdup (pwd511);
+    GError *err = NULL;
+    g_assert_true (db_change_password (fixture.db, pwd511, &err));
+    g_assert_no_error (err);
+    g_autofree gchar *import = g_build_filename (fixture.dir, "import.txt", NULL);
+    g_assert_true (g_file_set_contents (import, "otpauth://totp/bob?secret=JBSWY3DPEHPK3PXP\n", -1, NULL));
+    const gchar *args[] = {
+        REVIEW_CLI_PATH, "--database", fixture.path,
+        "--import", "--type", "freeotpplus_plain", "--file", import, NULL
+    };
+    g_autofree gchar *input = g_strconcat (pwd511, "EXTRA\n", NULL);
+    CliRun run;
+    run_cli_piped (args, input, strlen (input), &run);
+    if (!g_spawn_check_wait_status (run.status, NULL))
+        g_test_message ("Stdout: %s\nStderr: %s", run.tty->str, run.err->str);
+    g_assert_true (g_spawn_check_wait_status (run.status, NULL));
+    g_assert_nonnull (strstr (run.err->str, "Warning: password was truncated at 511 bytes."));
+    g_assert_nonnull (strstr (run.tty->str, "Added: 1"));
+    cli_run_clear (&run);
+    review_fixture_clear (&fixture);
+}
+
+static void
+ignore_sighup (gpointer user_data)
+{
+    (void) user_data;
+    signal (SIGHUP, SIG_IGN);
+}
+
+static guint64
+proc_signal_mask (GPid         pid,
+                  const gchar *field)
+{
+    g_autofree gchar *status_path = g_strdup_printf ("/proc/%d/status", (int) pid);
+    g_autofree gchar *status = NULL;
+    g_assert_true (g_file_get_contents (status_path, &status, NULL, NULL));
+    g_autofree gchar *key = g_strconcat ("\n", field, ":", NULL);
+    const gchar *at = strstr (status, key);
+    g_assert_nonnull (at);
+    at += strlen (key);
+    while (*at == ' ' || *at == '\t')
+        at++;
+    return g_ascii_strtoull (at, NULL, 16);
+}
+
+#define SIG_BIT(s) (G_GUINT64_CONSTANT (1) << ((s) - 1))
+
+typedef struct {
+    gboolean hup_ignored;
+    gboolean checked;
+} SignalCheck;
+
+/* While the password is read, SIGINT, SIGTERM and SIGHUP are caught so the
+ * terminal gets its echo back, except one the caller ignores: that stays
+ * ignored (SIGHUP under nohup), and delivering it changes nothing. */
+static void
+check_prompt_signals (GPid     pid,
+                      guint    index,
+                      gpointer user_data)
+{
+    (void) index;
+    SignalCheck *check = user_data;
+    guint64 caught = proc_signal_mask (pid, "SigCgt");
+    guint64 ignored = proc_signal_mask (pid, "SigIgn");
+    g_assert_true (caught & SIG_BIT (SIGINT));
+    g_assert_true (caught & SIG_BIT (SIGTERM));
+    if (check->hup_ignored) {
+        g_assert_false (caught & SIG_BIT (SIGHUP));
+        g_assert_true (ignored & SIG_BIT (SIGHUP));
+        g_assert_cmpint (kill (pid, SIGHUP), ==, 0);
+    } else {
+        g_assert_true (caught & SIG_BIT (SIGHUP));
+        g_assert_false (ignored & SIG_BIT (SIGHUP));
+    }
+    check->checked = TRUE;
+}
+
+static void
+test_cli_prompt_signals (gconstpointer data)
+{
+    SignalCheck check = { GPOINTER_TO_UINT (data), FALSE };
+    ReviewFixture fixture;
+    review_fixture_init (&fixture);
+    g_autofree gchar *import = g_build_filename (fixture.dir, "import.txt", NULL);
+    g_assert_true (g_file_set_contents (import, "otpauth://totp/bob?secret=JBSWY3DPEHPK3PXP\n", -1, NULL));
+    const gchar *args[] = {
+        REVIEW_CLI_PATH, "--database", fixture.path,
+        "--import", "--type", "freeotpplus_plain", "--file", import, NULL
+    };
+    const gchar *prompts[] = { "Type the DB decryption password: ", NULL };
+    const gchar *answers[] = { "test-password", NULL };
+    CliRun run;
+    run_cli_on_tty_full (args, prompts, answers, check.hup_ignored ? ignore_sighup : NULL,
+                         check_prompt_signals, &check, &run);
+    g_assert_true (check.checked);
+    if (!g_spawn_check_wait_status (run.status, NULL))
+        g_test_message ("Terminal: %s\nStderr: %s", run.tty->str, run.err->str);
+    g_assert_true (g_spawn_check_wait_status (run.status, NULL));
+    g_assert_nonnull (strstr (run.tty->str, "Added: 1"));
+    cli_run_clear (&run);
+    review_fixture_clear (&fixture);
+}
 #endif
 
 int
@@ -229,6 +834,27 @@ main (int argc, char **argv)
     g_test_add_func ("/flows/backup-history", test_backup_history);
 #ifdef REVIEW_CLI_PATH
     g_test_add_func ("/flows/cli-output-and-import", test_cli_output_and_import);
+    g_test_add_func ("/flows/cli-create-database", test_cli_create_database);
+    g_test_add_data_func ("/flows/cli-create-database-tty/weak", GUINT_TO_POINTER (0), test_cli_create_database_tty);
+    g_test_add_data_func ("/flows/cli-create-database-tty/strong", GUINT_TO_POINTER (1), test_cli_create_database_tty);
+    g_test_add_data_func ("/flows/cli-create-database-tty/mismatch", GUINT_TO_POINTER (2), test_cli_create_database_tty);
+    g_test_add_data_func ("/flows/cli-create-database-tty/empty-confirmation", GUINT_TO_POINTER (3), test_cli_create_database_tty);
+    g_test_add_data_func ("/flows/cli-tty-single-prompt/existing-database", GUINT_TO_POINTER (0), test_cli_tty_single_prompt);
+    g_test_add_data_func ("/flows/cli-tty-single-prompt/password-file", GUINT_TO_POINTER (1), test_cli_tty_single_prompt);
+    g_test_add_data_func ("/flows/cli-tty-single-prompt/missing-import-file", GUINT_TO_POINTER (2), test_cli_tty_single_prompt);
+    g_test_add_data_func ("/flows/cli-tty-single-prompt/unreadable-import-file", GUINT_TO_POINTER (3), test_cli_tty_single_prompt);
+    g_test_add_data_func ("/flows/cli-tty-single-prompt/symlink-import-file", GUINT_TO_POINTER (4), test_cli_tty_single_prompt);
+    g_test_add_data_func ("/flows/cli-create-database-strict/exact-limit", GUINT_TO_POINTER (0), test_cli_create_database_strict);
+    g_test_add_data_func ("/flows/cli-create-database-strict/too-long", GUINT_TO_POINTER (1), test_cli_create_database_strict);
+    g_test_add_data_func ("/flows/cli-create-database-strict/crlf-at-limit", GUINT_TO_POINTER (2), test_cli_create_database_strict);
+    g_test_add_data_func ("/flows/cli-create-database-strict/cr-in-password", GUINT_TO_POINTER (3), test_cli_create_database_strict);
+    g_test_add_data_func ("/flows/cli-create-database-strict/nul-byte", GUINT_TO_POINTER (4), test_cli_create_database_strict);
+    g_test_add_func ("/flows/cli-create-database-tty/too-long", test_cli_create_database_tty_too_long);
+    g_test_add_func ("/flows/cli-existing-database-truncates", test_cli_existing_database_truncates);
+    g_test_add_data_func ("/flows/cli-prompt-signals/default", GUINT_TO_POINTER (FALSE), test_cli_prompt_signals);
+    g_test_add_data_func ("/flows/cli-prompt-signals/sighup-ignored", GUINT_TO_POINTER (TRUE), test_cli_prompt_signals);
+    g_test_add_data_func ("/flows/cli-create-database-piped/empty", GUINT_TO_POINTER (1), test_cli_create_database_piped);
+    g_test_add_data_func ("/flows/cli-create-database-piped/strong", GUINT_TO_POINTER (0), test_cli_create_database_piped);
 #endif
     return g_test_run ();
 }

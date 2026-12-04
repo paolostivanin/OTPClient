@@ -23,11 +23,18 @@
 #include "../common/secret-schema.h"
 #include "../common/gquarks.h"
 #include "../common/gsettings-common.h"
+#include "../common/password-strength.h"
 
 static gchar    *resolve_db_path       (const gchar *database_arg);
 
 static gchar    *get_pwd               (const gchar *pwd_msg,
                                         int password_fd);
+
+static gchar    *get_pwd_full          (const gchar *pwd_msg,
+                                        int password_fd,
+                                        gboolean strict);
+
+static gchar    *get_new_db_pwd        (int password_fd);
 
 static gboolean  import_type_is_encrypted (const gchar *type);
 
@@ -37,6 +44,44 @@ static void
 password_signal_handler (int signo)
 {
     password_signal = signo;
+}
+
+/* Signals that interrupt a password prompt, so the terminal gets its echo
+ * back before the process goes. */
+static const int password_signals[] = { SIGINT, SIGTERM, SIGHUP };
+
+typedef struct {
+    struct sigaction old[G_N_ELEMENTS (password_signals)];
+    gboolean installed[G_N_ELEMENTS (password_signals)];
+} PasswordSignals;
+
+/* Reads each disposition before touching it: a signal the caller ignores
+ * (SIGHUP under nohup) is left ignored the whole time. Installing first and
+ * putting SIG_IGN back afterwards would leave a window in which that signal
+ * aborts the read. */
+static void
+password_signals_install (PasswordSignals *ps)
+{
+    struct sigaction action = {0};
+    action.sa_handler = password_signal_handler;
+    sigemptyset (&action.sa_mask);
+    password_signal = 0;
+    for (gsize i = 0; i < G_N_ELEMENTS (password_signals); i++) {
+        ps->installed[i] = FALSE;
+        if (sigaction (password_signals[i], NULL, &ps->old[i]) != 0)
+            continue;
+        if (ps->old[i].sa_handler == SIG_IGN)
+            continue;
+        ps->installed[i] = (sigaction (password_signals[i], &action, NULL) == 0);
+    }
+}
+
+static void
+password_signals_restore (PasswordSignals *ps)
+{
+    for (gsize i = 0; i < G_N_ELEMENTS (password_signals); i++)
+        if (ps->installed[i])
+            sigaction (password_signals[i], &ps->old[i], NULL);
 }
 
 
@@ -161,7 +206,28 @@ gboolean exec_action (CmdlineOpts  *cmdline_opts,
      * broken D-Bus session shouldn't flip the user's GUI setting. */
     gboolean secret_service_runtime_ok = TRUE;
     gboolean recovered_from_legacy_keyring = FALSE;
-    if (use_secret_service == TRUE && g_file_test (db_data->db_path, G_FILE_TEST_EXISTS)) {
+    /* --import onto a missing file creates the database with the password
+     * read below. There is no keyring entry for it yet. */
+    gboolean db_exists = g_file_test (db_data->db_path, G_FILE_TEST_EXISTS);
+    gboolean creating_db = cmdline_opts->import && !db_exists;
+    if (creating_db) {
+        /* Before asking for a password the new database would never get.
+         * Open it the way every importer does (no symlinks, regular files
+         * only), so an unreadable file fails here too and not after the
+         * database was written. */
+        GError *open_err = NULL;
+        int import_fd = path_open_safe_regular_file (cmdline_opts->import_file, &open_err);
+        if (import_fd < 0) {
+            g_printerr (_("Cannot read the file to import: %s\n"), open_err->message);
+            g_clear_error (&open_err);
+            if (password_fd != STDIN_FILENO) {
+                close (password_fd);
+            }
+            return FALSE;
+        }
+        close (import_fd);
+    }
+    if (use_secret_service == TRUE && db_exists) {
         GError *ss_err = NULL;
         /* Issue #448: fall back to the v4 "main_pwd" attribute if the v5
          * db_path-keyed lookup returns nothing, so upgraders aren't forced
@@ -198,13 +264,24 @@ gboolean exec_action (CmdlineOpts  *cmdline_opts,
         db_data->key_stored = TRUE;
     } else {
         get_pwd:
-        db_data->key = get_pwd (_("Type the DB decryption password: "), password_fd);
-        if (db_data->key == NULL) {
-            g_printerr ("%s\n", _("No password provided, exiting."));
-            if (password_fd != STDIN_FILENO) {
-                close (password_fd);
+        if (creating_db) {
+            /* get_new_db_pwd reports its own errors (mismatch, empty, read). */
+            db_data->key = get_new_db_pwd (password_fd);
+            if (db_data->key == NULL) {
+                if (password_fd != STDIN_FILENO) {
+                    close (password_fd);
+                }
+                return FALSE;
             }
-            return FALSE;
+        } else {
+            db_data->key = get_pwd (_("Type the DB decryption password: "), password_fd);
+            if (db_data->key == NULL) {
+                g_printerr ("%s\n", _("No password provided, exiting."));
+                if (password_fd != STDIN_FILENO) {
+                    close (password_fd);
+                }
+                return FALSE;
+            }
         }
     }
     if (password_fd != STDIN_FILENO) {
@@ -212,11 +289,18 @@ gboolean exec_action (CmdlineOpts  *cmdline_opts,
     }
 
     GError *err = NULL;
-    if (cmdline_opts->import && !g_file_test (db_data->db_path, G_FILE_TEST_EXISTS)) {
+    if (creating_db) {
+        /* The prompt can sit for a while. db_create never writes over a file
+         * that something else created at this path in the meantime, up to
+         * the moment the new database is published. */
         g_print ("%s", _("Database file does not exist. Creating a new database...\n"));
-        update_db (db_data, &err);
-        if (err != NULL) {
-            g_printerr (_("Error while creating new database: %s\n"), err->message);
+        if (!db_create (db_data, &err)) {
+            if (g_error_matches (err, G_FILE_ERROR, G_FILE_ERROR_EXIST))
+                g_printerr (_("'%s' appeared while the password was being entered. Nothing was written; run the command again.\n"),
+                            db_data->db_path);
+            else
+                g_printerr (_("Error while creating new database: %s\n"),
+                            err != NULL ? err->message : _("unknown error"));
             g_clear_error (&err);
             return FALSE;
         }
@@ -495,13 +579,82 @@ resolve_db_path (const gchar *database_arg)
 }
 
 
+/* Reads the password for a database that is about to be created. On a
+ * terminal it asks twice, because a typo here locks the user out of the new
+ * database. Piped and --password-file input is read once so scripts keep
+ * working. A weak password gets a warning on stderr but is never refused. */
+static gchar *
+get_new_db_pwd (int password_fd)
+{
+    /* Strict: the comparison below and the KDF see C strings, so a value the
+     * reader would have to cut, at its size limit or at a NUL byte, must not
+     * become the password of a database nobody has opened yet. */
+    gchar *pwd = get_pwd_full (_("Choose a password for the new database: "), password_fd, TRUE);
+    if (pwd == NULL) {
+        return NULL;
+    }
+
+    if (isatty (password_fd)) {
+        gchar *confirm = get_pwd_full (_("Confirm the password: "), password_fd, TRUE);
+        gboolean match = confirm != NULL && strcmp (pwd, confirm) == 0;
+        if (confirm != NULL) {
+            explicit_bzero (confirm, strlen (confirm));
+            gcry_free (confirm);
+            if (!match) {
+                g_printerr ("%s\n", _("Passwords do not match."));
+            }
+        }
+        if (!match) {
+            explicit_bzero (pwd, strlen (pwd));
+            gcry_free (pwd);
+            return NULL;
+        }
+    }
+
+    const gchar *hint = NULL;
+    switch (password_strength_estimate (pwd, NULL, &hint)) {
+        case PWD_STRENGTH_VERY_WEAK:
+            g_printerr ("%s\n", _("Warning: this password is very weak. Anyone who gets a copy of the database file could guess it quickly."));
+            break;
+        case PWD_STRENGTH_WEAK:
+            g_printerr ("%s\n", _("Warning: this password is weak. Anyone who gets a copy of the database file could eventually guess it."));
+            break;
+        default:
+            hint = NULL;
+            break;
+    }
+    if (hint != NULL) {
+        g_printerr (_("Tip: %s.\n"), hint);
+    }
+
+    return pwd;
+}
+
+
 static gchar *
 get_pwd (const gchar *pwd_msg,
          int password_fd)
 {
+    return get_pwd_full (pwd_msg, password_fd, FALSE);
+}
+
+
+/* Reads one line from password_fd into secure memory, without echo on a
+ * terminal. Not strict: a line longer than the buffer is cut with a warning
+ * and the rest stays unread, which is what existing databases and scripts
+ * have always seen. Strict: the whole line is consumed, and a line longer
+ * than the buffer or one holding a NUL byte is refused. */
+static gchar *
+get_pwd_full (const gchar *pwd_msg,
+              int password_fd,
+              gboolean strict)
+{
     const size_t BUFFER_SIZE = 512;
     gchar *pwd = gcry_calloc_secure (BUFFER_SIZE, 1);
-    if (!pwd) return NULL;
+    if (!pwd) {
+        g_printerr ("%s\n", _("Secure memory is exhausted"));
+        return NULL;
+    }
 
     if (isatty (password_fd)) {
         g_print ("%s", pwd_msg);
@@ -510,14 +663,8 @@ get_pwd (const gchar *pwd_msg,
 
     struct termios old, new;
     gboolean term_fixed = FALSE;
-    struct sigaction action = {0};
-    struct sigaction old_int = {0}, old_term = {0}, old_hup = {0};
-    action.sa_handler = password_signal_handler;
-    sigemptyset (&action.sa_mask);
-    password_signal = 0;
-    sigaction (SIGINT, &action, &old_int);
-    sigaction (SIGTERM, &action, &old_term);
-    sigaction (SIGHUP, &action, &old_hup);
+    PasswordSignals signals;
+    password_signals_install (&signals);
     if (isatty (password_fd) && tcgetattr (password_fd, &old) == 0) {
         new = old;
         new.c_lflag &= ~(ECHO | ECHOE | ECHOK | ECHONL);
@@ -529,8 +676,15 @@ get_pwd (const gchar *pwd_msg,
     size_t len = 0;
     gboolean read_failed = FALSE;
     int read_errno = 0;
-    while (len < BUFFER_SIZE - 1) {
-        ssize_t n = read (password_fd, &pwd[len], 1);
+    gboolean too_long = FALSE;
+    gboolean has_nul = FALSE;
+    gboolean cr_past_end = FALSE;
+    gchar past_end = '\0';
+    for (;;) {
+        if (!strict && len == BUFFER_SIZE - 1)
+            break;
+        gchar *dest = (len < BUFFER_SIZE - 1) ? &pwd[len] : &past_end;
+        ssize_t n = read (password_fd, dest, 1);
         if (n < 0) {
             if (errno == EINTR && password_signal == 0) continue;
             /* Distinguish error from EOF: breaking the loop on a transient
@@ -541,10 +695,26 @@ get_pwd (const gchar *pwd_msg,
             read_errno = errno;
             break;
         }
-        if (n == 0 || pwd[len] == '\n') break;
-        len++;
+        if (n == 0 || *dest == '\n') {
+            *dest = '\0';
+            break;
+        }
+        if (dest != &past_end) {
+            if (*dest == '\0')
+                has_nul = TRUE;
+            len++;
+        } else if (past_end == '\r' && !cr_past_end && !too_long) {
+            /* A CR right before the newline ends the line, it is not part
+             * of the password. Anything after it is. */
+            cr_past_end = TRUE;
+        } else {
+            too_long = TRUE;
+        }
     }
-    if (len > 0 && pwd[len - 1] == '\r')
+    explicit_bzero (&past_end, sizeof (past_end));
+    /* With the line's CR past the end, a CR still in the buffer is part of
+     * the password. */
+    if (!cr_past_end && len > 0 && pwd[len - 1] == '\r')
         len--;
     pwd[len] = '\0';
 
@@ -554,13 +724,12 @@ get_pwd (const gchar *pwd_msg,
     if (isatty (password_fd)) {
         g_print ("\n");
     }
-    sigaction (SIGINT, &old_int, NULL);
-    sigaction (SIGTERM, &old_term, NULL);
-    sigaction (SIGHUP, &old_hup, NULL);
+    password_signals_restore (&signals);
 
     if (password_signal != 0) {
         int signo = password_signal;
         password_signal = 0;
+        explicit_bzero (pwd, BUFFER_SIZE);
         gcry_free (pwd);
         raise (signo);
         return NULL;
@@ -573,12 +742,27 @@ get_pwd (const gchar *pwd_msg,
         return NULL;
     }
 
-    if (len == BUFFER_SIZE - 1) {
+    if (too_long) {
+        explicit_bzero (pwd, BUFFER_SIZE);
+        gcry_free (pwd);
+        g_printerr (_("The password is longer than %zu bytes. Choose a shorter one.\n"), BUFFER_SIZE - 1);
+        return NULL;
+    }
+
+    if (strict && has_nul) {
+        explicit_bzero (pwd, BUFFER_SIZE);
+        gcry_free (pwd);
+        g_printerr ("%s\n", _("The password contains a NUL byte, which is not allowed."));
+        return NULL;
+    }
+
+    if (len == BUFFER_SIZE - 1 && !strict) {
         g_printerr (_("Warning: password was truncated at %zu bytes.\n"), BUFFER_SIZE - 1);
     }
 
     if (len == 0) {
         g_printerr ("%s\n", _("Empty password not allowed"));
+        explicit_bzero (pwd, BUFFER_SIZE);
         gcry_free (pwd);
         return NULL;
     }
