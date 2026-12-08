@@ -294,6 +294,22 @@ test_encoded_separator_still_accepted (void)
 }
 
 static void
+test_encoded_separator_colon_in_account (void)
+{
+    /* Issue #479: FreeOTP+ encodes the separator too, and here the account
+     * name holds a colon of its own. The Key URI format reserves the colon for
+     * the separator, so only the first %3A splits the label and the rest stays
+     * with the account, which is also how FreeOTP+ shows it. */
+    otp_t *otp = parse_single (
+        "otpauth://totp/Microsaft%20Computer%3Auseraccount%20created%3A10.10.2025"
+        "?secret=JBSWY3DPEHPK3PXP&digits=6");
+    g_assert_nonnull (otp);
+    g_assert_cmpstr (otp->issuer, ==, "Microsaft Computer");
+    g_assert_cmpstr (otp->account_name, ==, "useraccount created:10.10.2025");
+    free_otp (otp);
+}
+
+static void
 test_percent_in_issuer_param (void)
 {
     /* The issuer query parameter is decoded by g_uri_parse_params and must not
@@ -350,6 +366,7 @@ main (int argc, char **argv)
     g_test_add_func ("/parse-uri-extra/roundtrip-percent",     test_roundtrip_percent_in_account);
     g_test_add_func ("/parse-uri-extra/roundtrip-colon",       test_roundtrip_colon_in_issuer);
     g_test_add_func ("/parse-uri-extra/encoded-separator",     test_encoded_separator_still_accepted);
+    g_test_add_func ("/parse-uri-extra/encoded-separator-colon-account", test_encoded_separator_colon_in_account);
     g_test_add_func ("/parse-uri-extra/percent-issuer-param",  test_percent_in_issuer_param);
     g_test_add_func ("/parse-uri-extra/steam-single-issuer",   test_steam_uri_has_one_issuer);
 
