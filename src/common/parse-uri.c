@@ -23,11 +23,30 @@ set_otps_from_uris_full (const gchar *otpauth_uris, GSList **otps, OtpImportDiag
     guint i = 0, uris_len = g_strv_length (uris);
     guint accepted_count = g_slist_length (*otps);
     for (; i < uris_len; i++) {
+        /* Files saved on Windows end their lines in "\r\n", and a stray '\r'
+         * would end up glued to the last parameter, secret included. */
+        g_strchomp (uris[i]);
         const gchar *line = uris[i];
+        /* Notepad and friends start a UTF-8 text file with a byte order mark. */
+        if (g_str_has_prefix (line, "\xEF\xBB\xBF"))
+            line += 3;
         while (g_ascii_isspace (*line))
             line++;
-        if (*line != '\0' && *line != '#')
-            parse_uri (line, &parsed, diagnostics, i, &accepted_count);
+        if (*line == '\0' || *line == '#')
+            continue;
+        /* Hand-kept lists put a marker or a caption in front of the URI
+         * ("- otpauth://...", "URI: otpauth://..."). Start at the first
+         * otpauth:// on the line, as releases before 5.4 did; a line without
+         * one is still reported by parse_uri. */
+        if (g_ascii_strncasecmp (line, "otpauth://", 10) != 0) {
+            for (const gchar *p = line; *p != '\0'; p++) {
+                if (g_ascii_strncasecmp (p, "otpauth://", 10) == 0) {
+                    line = p;
+                    break;
+                }
+            }
+        }
+        parse_uri (line, &parsed, diagnostics, i, &accepted_count);
     }
     /* g_strsplit copied every line (secrets included) into ordinary heap.
      * Wipe those copies before releasing them, matching the project's wipe
@@ -79,6 +98,12 @@ get_otpauth_uri (json_t *obj)
     if (uri_issuer != NULL && uri_issuer[0] != '\0') {
         escaped_issuer = g_uri_escape_string (uri_issuer, NULL, FALSE);
         g_string_append (uri, escaped_issuer);
+        g_string_append_c (uri, ':');
+    } else if (label != NULL && strchr (label, ':') != NULL) {
+        // No issuer, but the account name holds a colon. With no literal
+        // colon in the label a reader takes the first %3A as the separator
+        // (see split_escaped_label), so "user:1" would come back as issuer
+        // "user", account "1". An empty issuer half keeps it whole.
         g_string_append_c (uri, ':');
     }
     gchar *escaped_label = g_uri_escape_string (label ? label : "", NULL, FALSE);

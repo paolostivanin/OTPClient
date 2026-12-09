@@ -371,6 +371,64 @@ test_steam_uri_has_one_issuer (void)
     json_decref (obj);
 }
 
+static void
+test_roundtrip_colon_in_account_without_issuer (void)
+{
+    /* With no issuer there is no literal separator, and a reader falls back to
+     * the first %3A (the #479 rule), splitting "user:1" into issuer "user" and
+     * account "1". The export leads with an empty issuer half instead. */
+    json_t *obj = build_json_obj ("TOTP", "user:1", "",
+                                  "JBSWY3DPEHPK3PXP", 6, "SHA1", 30, 0, NULL);
+    g_autofree gchar *uri = get_otpauth_uri (obj);
+    g_assert_nonnull (uri);
+    g_assert_true (g_str_has_prefix (uri, "otpauth://totp/:user%3A1?"));
+
+    otp_t *otp = parse_single (uri);
+    g_assert_nonnull (otp);
+    g_assert_cmpstr (otp->account_name, ==, "user:1");
+    g_assert_cmpstr (otp->issuer, ==, "");
+    free_otp (otp);
+    json_decref (obj);
+
+    /* A plain account name keeps its old, colon-free shape. */
+    obj = build_json_obj ("TOTP", "alice", "", "JBSWY3DPEHPK3PXP", 6, "SHA1", 30, 0, NULL);
+    g_autofree gchar *plain = get_otpauth_uri (obj);
+    g_assert_true (g_str_has_prefix (plain, "otpauth://totp/alice?"));
+    json_decref (obj);
+}
+
+static void
+test_bom_crlf_and_prefixed_lines (void)
+{
+    GSList *otps = NULL;
+    g_autoptr (OtpImportDiagnostics) diagnostics = otp_import_diagnostics_new ();
+    set_otps_from_uris_full (
+        /* BOM on the first line, CRLF endings, the secret and period last. */
+        "\xEF\xBB\xBF" "otpauth://totp/Example:alice?issuer=Example&secret=JBSWY3DPEHPK3PXP\r\n"
+        "otpauth://totp/Example:bob?secret=JBSWY3DPEHPK3PXP&issuer=Example&period=45\r\n"
+        /* A list marker and a caption in front of the URI. */
+        "- otpauth://totp/Example:carol?secret=JBSWY3DPEHPK3PXP&issuer=Example\r\n"
+        "URI: OTPAUTH://totp/Example:dave?secret=JBSWY3DPEHPK3PXP&issuer=Example\r\n"
+        /* A comment and blank lines stay silent; a line with no URI is reported. */
+        "# exported by hand\r\n"
+        "\r\n"
+        "not a token\r\n",
+        &otps, diagnostics);
+
+    g_assert_cmpuint (g_slist_length (otps), ==, 4);
+    const gchar *expected[] = { "alice", "bob", "carol", "dave" };
+    guint i = 0;
+    for (GSList *it = otps; it != NULL; it = it->next, i++) {
+        otp_t *otp = it->data;
+        g_assert_cmpstr (otp->account_name, ==, expected[i]);
+        g_assert_cmpstr (otp->issuer, ==, "Example");
+        g_assert_cmpstr (otp->secret, ==, "JBSWY3DPEHPK3PXP");
+    }
+    g_assert_cmpuint (((otp_t *) otps->next->data)->period, ==, 45);
+    g_assert_cmpuint (diagnostics->issues->len, ==, 1);
+    g_slist_free_full (otps, (GDestroyNotify) free_otp);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -401,6 +459,8 @@ main (int argc, char **argv)
     g_test_add_func ("/parse-uri-extra/encoded-separator-colon-account", test_encoded_separator_colon_in_account);
     g_test_add_func ("/parse-uri-extra/percent-issuer-param",  test_percent_in_issuer_param);
     g_test_add_func ("/parse-uri-extra/steam-single-issuer",   test_steam_uri_has_one_issuer);
+    g_test_add_func ("/parse-uri-extra/roundtrip-colon-account-no-issuer", test_roundtrip_colon_in_account_without_issuer);
+    g_test_add_func ("/parse-uri-extra/bom-crlf-prefixed-lines", test_bom_crlf_and_prefixed_lines);
 
     return g_test_run ();
 }

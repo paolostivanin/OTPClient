@@ -78,7 +78,9 @@ export_freeotpplus (const gchar *export_path,
             gchar *uri = get_otpauth_uri (db_obj);
             if (uri == NULL) {
                 g_set_error (&err, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
-                             _("Could not export token %" G_GSIZE_FORMAT " as an OTP URI."), index + 1);
+                             /* Spelled %u, not G_GSIZE_FORMAT: xgettext cannot
+                              * extract a string with a macro in it. */
+                             _("Could not export token %u as an OTP URI."), (guint) (index + 1));
                 break;
             }
             if (!write_all_fd (fd, uri, strlen (uri), &err)) {
