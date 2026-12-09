@@ -44,7 +44,7 @@ static GHashTable *file_monitors = NULL;
 
 /* Argon2id is ~150-300 ms per derivation, paid in the user-visible latency
  * between Activate/Run and the notification. The original design comment
- * claimed the per-db_data cached_derived_key field covered this, but the
+ * claimed the per-database cached key covered this, but the
  * cache lives on the DatabaseData that compute_otp_for_entry creates fresh
  * (and frees) every call, so the derivation actually ran every time.
  *
@@ -56,9 +56,8 @@ static GHashTable *file_monitors = NULL;
  * Trade-off: ARGON2ID_KEYLEN bytes per active DB live in secure memory
  * between calls. The plaintext json is still wiped after each compute_otp call. */
 typedef struct {
-    guchar  *derived_key;             /* ARGON2ID_KEYLEN bytes, gcry_malloc_secure */
-    guint8   salt[KDF_SALT_SIZE];
-    guint8   pwd_hash[32];            /* SHA-256(password) */
+    DbKdfCacheKey key;
+    guint8 salt[KDF_SALT_SIZE];
 } KdfCacheEntry;
 
 static GHashTable *g_kdf_cache = NULL;
@@ -94,6 +93,7 @@ typedef struct {
     gchar *query;
     gchar *db_path;
     gchar *label;
+    gchar *description;
     /* Stable token identity (issuer + label + content hash), not the
      * positional index: a DB write between query and activation can
      * reorder/remove entries, and an index would then resolve to a different
@@ -153,7 +153,7 @@ static gboolean rate_bucket_consume (const gchar *sender);
 static void rate_buckets_clear (void);
 static gboolean idle_wipe_check (gpointer user_data);
 static gchar *normalize_terms (gchar **terms);
-static gchar *issue_activation_capability (const gchar          *sender,
+static ActivationCapability *issue_activation_capability (const gchar          *sender,
                                            const gchar          *query,
                                            const OtpSearchEntry *entry);
 static ActivationCapability *consume_activation_capability (const gchar *id,
@@ -208,13 +208,8 @@ kdf_cache_entry_free (KdfCacheEntry *entry)
 {
     if (entry == NULL)
         return;
-    if (entry->derived_key != NULL) {
-        explicit_bzero (entry->derived_key, ARGON2ID_KEYLEN);
-        gcry_free (entry->derived_key);
-    }
-    explicit_bzero (entry->salt, sizeof (entry->salt));
-    explicit_bzero (entry->pwd_hash, sizeof (entry->pwd_hash));
-    g_free (entry);
+    explicit_bzero (entry, sizeof *entry);
+    gcry_free (entry);
 }
 
 
@@ -247,15 +242,14 @@ kdf_cache_apply_to_db_data (DatabaseData *db_data,
     if (g_kdf_cache == NULL || db_data == NULL || db_path == NULL)
         return;
     KdfCacheEntry *cache = g_hash_table_lookup (g_kdf_cache, db_path);
-    if (cache == NULL || cache->derived_key == NULL)
+    if (cache == NULL)
         return;
-    if (db_data->cached_derived_key == NULL)
-        db_data->cached_derived_key = gcry_malloc_secure (ARGON2ID_KEYLEN);
-    if (db_data->cached_derived_key == NULL)
+    if (db_data->cached_key == NULL)
+        db_data->cached_key = gcry_malloc_secure (sizeof *db_data->cached_key);
+    if (db_data->cached_key == NULL)
         return;
-    memcpy (db_data->cached_derived_key, cache->derived_key, ARGON2ID_KEYLEN);
+    *db_data->cached_key = cache->key;
     memcpy (db_data->cached_salt, cache->salt, KDF_SALT_SIZE);
-    memcpy (db_data->cached_pwd_hash, cache->pwd_hash, sizeof (cache->pwd_hash));
     db_data->has_cached_key = TRUE;
 }
 
@@ -268,21 +262,17 @@ kdf_cache_capture_from_db_data (const DatabaseData *db_data,
                                 const gchar        *db_path)
 {
     if (db_data == NULL || db_path == NULL || !db_data->has_cached_key ||
-        db_data->cached_derived_key == NULL)
+        db_data->cached_key == NULL)
         return;
     if (g_kdf_cache == NULL)
         g_kdf_cache = g_hash_table_new_full (g_str_hash, g_str_equal,
                                              g_free,
                                              (GDestroyNotify) kdf_cache_entry_free);
-    KdfCacheEntry *entry = g_new0 (KdfCacheEntry, 1);
-    entry->derived_key = gcry_malloc_secure (ARGON2ID_KEYLEN);
-    if (entry->derived_key == NULL) {
-        g_free (entry);
+    KdfCacheEntry *entry = gcry_malloc_secure (sizeof *entry);
+    if (entry == NULL)
         return;
-    }
-    memcpy (entry->derived_key, db_data->cached_derived_key, ARGON2ID_KEYLEN);
+    entry->key = *db_data->cached_key;
     memcpy (entry->salt, db_data->cached_salt, KDF_SALT_SIZE);
-    memcpy (entry->pwd_hash, db_data->cached_pwd_hash, sizeof (entry->pwd_hash));
     g_hash_table_replace (g_kdf_cache, g_strdup (db_path), entry);
 }
 
@@ -409,6 +399,7 @@ activation_capability_free (ActivationCapability *cap)
     g_free (cap->query);
     g_free (cap->db_path);
     g_free (cap->label);
+    g_free (cap->description);
     g_free (cap->token_identity);
     g_free (cap);
 }
@@ -459,7 +450,7 @@ normalize_terms (gchar **terms)
 }
 
 
-static gchar *
+static ActivationCapability *
 issue_activation_capability (const gchar          *sender,
                              const gchar          *query,
                              const OtpSearchEntry *entry)
@@ -480,16 +471,23 @@ issue_activation_capability (const gchar          *sender,
         return NULL;
 
     ActivationCapability *cap = g_new0 (ActivationCapability, 1);
-    cap->id = g_strdup (id);
+    cap->id = id;
     cap->sender = g_strdup ((sender != NULL && sender[0] != '\0') ? sender : ":anon");
     cap->query = g_strdup (query != NULL ? query : "");
     cap->db_path = g_strdup (entry->db_path);
     cap->label = g_strdup (entry->label);
+    if (entry->db_name != NULL && *entry->db_name != '\0' &&
+        entry->issuer != NULL && *entry->issuer != '\0')
+        cap->description = g_strdup_printf ("%s - %s", entry->db_name, entry->issuer);
+    else if (entry->db_name != NULL && *entry->db_name != '\0')
+        cap->description = g_strdup (entry->db_name);
+    else
+        cap->description = g_strdup (entry->issuer ? entry->issuer : "");
     cap->token_identity = g_strdup (entry->token_identity);
     cap->json_index = entry->json_index;
     cap->expires_at_us = g_get_monotonic_time () + ACTIVATION_CAP_TTL_US;
     g_hash_table_insert (g_activation_caps, g_strdup (id), cap);
-    return id;
+    return cap;
 }
 
 
@@ -580,12 +578,12 @@ static gchar *
 token_identity_from_obj (json_t *obj)
 {
     const gchar *label = json_string_value (json_object_get (obj, "label"));
-    if (label == NULL)
-        return NULL;
     const gchar *issuer = json_string_value (json_object_get (obj, "issuer"));
+    if (label == NULL && issuer == NULL)
+        return NULL;
     guint32 hash = json_object_get_hash (obj);
     return g_strdup_printf ("%s\x1f%s\x1f%08x",
-                            issuer != NULL ? issuer : "", label, hash);
+                            issuer != NULL ? issuer : "", label != NULL ? label : "", hash);
 }
 
 
@@ -681,16 +679,20 @@ load_entries_from_db (GPtrArray   *entries,
     json_array_foreach (db_data->in_memory_json_data, index, obj)
     {
         const gchar *label = json_string_value (json_object_get (obj, "label"));
-        if (label == NULL) continue;
         const gchar *type = json_string_value (json_object_get (obj, "type"));
         if (type == NULL || g_ascii_strcasecmp (type, "TOTP") != 0)
             continue;
         const gchar *issuer = json_string_value (json_object_get (obj, "issuer"));
+        if (label == NULL || *label == '\0')
+            label = issuer;
+        if (label == NULL || *label == '\0')
+            continue;
         OtpSearchEntry *entry = g_new0 (OtpSearchEntry, 1);
         entry->id = g_strdup_printf ("%u:%" G_GSIZE_FORMAT, db_index, index);
         entry->label = g_strdup (label);
         entry->issuer = g_strdup (issuer ? issuer : "");
-        entry->db_name = g_strdup (db_name);
+        entry->db_name = db_name != NULL && *db_name != '\0'
+            ? g_strdup (db_name) : g_filename_display_basename (db_path);
         entry->db_path = g_strdup (db_path);
         entry->token_identity = token_identity_from_obj (obj);
         entry->json_index = index;
@@ -801,9 +803,10 @@ sync_file_monitors (GPtrArray *desired_paths)
 
 /* One reload walks the configured databases one at a time, waiting on an async
  * keyring lookup for each. At most one runs at a time: queries that arrive while
- * it is in flight are parked on entries_waiters and all get the same answer,
+ * it is in flight are parked on the reload and all get the same answer,
  * instead of each starting its own round-trip against the Secret Service. */
 typedef struct {
+    GSList    *waiters;         /* GTask references for this generation */
     GPtrArray *entries;         /* accumulating result, owned */
     GPtrArray *db_list;         /* owned, may be NULL */
     gchar     *fallback_path;   /* owned, may be NULL */
@@ -824,7 +827,6 @@ typedef struct {
 } EntriesReload;
 
 static EntriesReload *entries_reload = NULL;
-static GSList        *entries_waiters = NULL;   /* GTask *, owned */
 
 static void entries_reload_step (EntriesReload *reload);
 
@@ -903,12 +905,12 @@ on_reload_keyring_deadline (gpointer user_data)
 static void
 entries_reload_complete (EntriesReload *reload)
 {
-    entries_reload = NULL;
-    GSList *waiters = entries_waiters;
-    entries_waiters = NULL;
+    if (entries_reload == reload)
+        entries_reload = NULL;
+    GSList *waiters = g_steal_pointer (&reload->waiters);
 
     GPtrArray *result = NULL;
-    if (reload->generation != delivery_generation) {
+    if (reload->generation != delivery_generation || !provider_access_allowed ()) {
         /* The keyword, the enabled switch or the secret-service setting moved
          * while we were waiting on the keyring, so this answer describes a
          * configuration that no longer applies. Drop it rather than caching it;
@@ -945,6 +947,12 @@ on_reload_password (GObject      *source G_GNUC_UNUSED,
     g_clear_object (&reload->keyring_cancellable);
     g_autoptr (GError) err = NULL;
     gchar *pwd = otpclient_secret_lookup_with_legacy_fallback_finish (res, NULL, &err);
+    if (reload->generation != delivery_generation || !provider_access_allowed ()) {
+        if (pwd != NULL)
+            secret_password_free (pwd);
+        entries_reload_complete (reload);
+        return;
+    }
 
     if (reload->keyring_timed_out) {
         /* The deadline already fired and cancelled this lookup; the next
@@ -976,7 +984,8 @@ on_reload_password (GObject      *source G_GNUC_UNUSED,
 static void
 entries_reload_step (EntriesReload *reload)
 {
-    if (reload->next_index >= reload->total) {
+    if (reload->generation != delivery_generation ||
+        reload->next_index >= reload->total || !provider_access_allowed ()) {
         entries_reload_complete (reload);
         return;
     }
@@ -1008,11 +1017,12 @@ entries_reload_step (EntriesReload *reload)
 
 
 static void
-entries_reload_start (void)
+entries_reload_start (GTask *waiter)
 {
     EntriesReload *reload = g_new0 (EntriesReload, 1);
     reload->entries = g_ptr_array_new_with_free_func ((GDestroyNotify) otp_search_entry_free);
     reload->generation = delivery_generation;
+    reload->waiters = g_slist_prepend (NULL, waiter);
 
     /* Collect the desired set of paths, then diff our current monitor set
      * against it - see sync_file_monitors. */
@@ -1064,9 +1074,10 @@ get_entries_async (GAsyncReadyCallback callback,
         return;
     }
 
-    entries_waiters = g_slist_append (entries_waiters, task);
     if (entries_reload == NULL)
-        entries_reload_start ();
+        entries_reload_start (task);
+    else
+        entries_reload->waiters = g_slist_prepend (entries_reload->waiters, task);
 }
 
 
@@ -1106,21 +1117,41 @@ provider_access_allowed (void)
 }
 
 static void
-on_provider_settings_changed (GSettings *settings, const gchar *key, gpointer data)
+on_provider_settings_changed (GSettings *settings G_GNUC_UNUSED,
+                              const gchar *key G_GNUC_UNUSED,
+                              gpointer data G_GNUC_UNUSED)
 {
-    (void) settings;
-    (void) data;
-    if (!g_str_equal (key, "search-provider-enabled") &&
-        !g_str_equal (key, "search-provider-keyword") &&
-        !g_str_equal (key, "secret-service"))
-        return;
     delivery_generation++;
+    if (entries_reload != NULL) {
+        EntriesReload *old = g_steal_pointer (&entries_reload);
+        if (old->keyring_cancellable != NULL)
+            g_cancellable_cancel (old->keyring_cancellable);
+    }
     load_keyword_config ();
     g_clear_pointer (&cached_entries, g_ptr_array_unref);
     cached_at = 0;
     kdf_cache_clear ();
     activation_capabilities_clear ();
     clear_file_monitors ();
+}
+
+static void
+watch_provider_settings (void)
+{
+    static const gchar *const keys[] = {
+        "search-provider-enabled", "search-provider-keyword", "secret-service", "db-list", "db-path"
+    };
+    provider_settings = gsettings_common_get_settings ();
+    if (provider_settings != NULL) {
+        for (guint i = 0; i < G_N_ELEMENTS (keys); i++) {
+            g_autofree gchar *signal = g_strconcat ("changed::", keys[i], NULL);
+            g_signal_connect (provider_settings, signal, G_CALLBACK (on_provider_settings_changed), NULL);
+            /* GSettings guarantees notifications for keys read on this instance
+             * after connecting the handler. */
+            g_variant_unref (g_settings_get_value (provider_settings, keys[i]));
+        }
+    }
+    load_keyword_config ();
 }
 
 static void
@@ -1209,7 +1240,7 @@ entry_matches_terms (const OtpSearchEntry *entry,
 
 /* Open, decrypt, look up the JSON object, compute the OTP, then wipe everything.
  * The Argon2id derivation pays the user-visible latency, but the cached derived
- * key in db_data->cached_derived_key + the file monitor + the 60 s entry cache
+ * key in db_data->cached_key + the file monitor + the 60 s entry cache
  * mean this only happens on the first Run after the DB has changed. The trade vs
  * caching the OTP value: heap inspection of the daemon never reveals an active
  * OTP.
@@ -1719,6 +1750,7 @@ typedef struct {
     GDBusMethodInvocation *inv;              /* borrowed until returned */
     gchar                **stripped;         /* post-keyword terms, owned */
     gchar                 *normalized_query; /* owned */
+    guint64                generation;
 } QueryJob;
 
 typedef struct {
@@ -1747,6 +1779,7 @@ query_job_new (GDBusMethodInvocation *inv,
     job->inv = inv;
     job->stripped = stripped;
     job->normalized_query = normalize_terms (stripped);
+    job->generation = delivery_generation;
     return job;
 }
 
@@ -1889,6 +1922,8 @@ on_gnome_query_entries (GObject      *source G_GNUC_UNUSED,
 {
     QueryJob *job = user_data;
     g_autoptr (GPtrArray) entries = get_entries_finish (res);
+    if (job->generation != delivery_generation || !provider_access_allowed ())
+        g_clear_pointer (&entries, g_ptr_array_unref);
     GVariantBuilder builder;
 
     g_variant_builder_init (&builder, G_VARIANT_TYPE ("as"));
@@ -1897,10 +1932,10 @@ on_gnome_query_entries (GObject      *source G_GNUC_UNUSED,
         OtpSearchEntry *e = g_ptr_array_index (entries, i);
         if (!entry_matches_terms (e, job->stripped, stripped_len))
             continue;
-        g_autofree gchar *cap = issue_activation_capability (
+        ActivationCapability *cap = issue_activation_capability (
             g_dbus_method_invocation_get_sender (job->inv), job->normalized_query, e);
         if (cap != NULL)
-            g_variant_builder_add (&builder, "s", cap);
+            g_variant_builder_add (&builder, "s", cap->id);
     }
     g_dbus_method_invocation_return_value (job->inv, g_variant_new (SP_SIG_REPLY_RESULT_IDS, &builder));
     query_job_free (job);
@@ -1958,7 +1993,7 @@ handle_gnome_call (GDBusConnection       *conn,
                 g_variant_builder_init (&meta, G_VARIANT_TYPE ("a{sv}"));
                 g_variant_builder_add (&meta, "{sv}", "id", g_variant_new_string (cap->id));
                 g_variant_builder_add (&meta, "{sv}", "name", g_variant_new_string (cap->label));
-                g_variant_builder_add (&meta, "{sv}", "description", g_variant_new_string (cap->label));
+                g_variant_builder_add (&meta, "{sv}", "description", g_variant_new_string (cap->description));
                 g_variant_builder_add (&meta, "{sv}", "icon", g_variant_new_string ("com.github.paolostivanin.OTPClient"));
                 g_variant_builder_add_value (&builder, g_variant_builder_end (&meta));
             }
@@ -2020,6 +2055,8 @@ on_krunner_query_entries (GObject      *source G_GNUC_UNUSED,
 {
     QueryJob *job = user_data;
     g_autoptr (GPtrArray) entries = get_entries_finish (res);
+    if (job->generation != delivery_generation || !provider_access_allowed ())
+        g_clear_pointer (&entries, g_ptr_array_unref);
     GVariantBuilder builder;
 
     g_variant_builder_init (&builder, G_VARIANT_TYPE ("a(sssida{sv})"));
@@ -2027,7 +2064,7 @@ on_krunner_query_entries (GObject      *source G_GNUC_UNUSED,
     for (guint i = 0; entries != NULL && i < entries->len; i++) {
         OtpSearchEntry *e = g_ptr_array_index (entries, i);
         if (!entry_matches_terms (e, job->stripped, stripped_len)) continue;
-        g_autofree gchar *cap = issue_activation_capability (
+        ActivationCapability *cap = issue_activation_capability (
             g_dbus_method_invocation_get_sender (job->inv), job->normalized_query, e);
         if (cap == NULL)
             continue;
@@ -2036,17 +2073,10 @@ on_krunner_query_entries (GObject      *source G_GNUC_UNUSED,
         // Deliberately do NOT include the OTP value in the subtitle:
         // any process on the session bus can poll Match. The code is
         // only handed out via Run, where the user sees a notification.
-        g_autofree gchar *sub = NULL;
-        if (e->db_name != NULL && e->db_name[0] != '\0')
-            sub = (e->issuer && *e->issuer)
-                ? g_strdup_printf ("%s - %s", e->db_name, e->issuer)
-                : g_strdup (e->db_name);
-        else
-            sub = g_strdup (e->issuer ? e->issuer : "");
-        g_variant_builder_add (&props, "{sv}", "subtext", g_variant_new_string (sub));
+        g_variant_builder_add (&props, "{sv}", "subtext", g_variant_new_string (cap->description));
         g_variant_builder_add (&props, "{sv}", "category", g_variant_new_string ("OTPClient"));
         g_variant_builder_add (&builder, "(sssida{sv})",
-                               cap, e->label,
+                               cap->id, cap->label,
                                "com.github.paolostivanin.OTPClient",
                                (gint32)0, (gdouble)1.0, &props);
     }
@@ -2181,10 +2211,7 @@ main (int    argc,
      * handler means flipping the switch back on self-heals without a restart. */
     gboolean enabled_at_startup = gsettings_common_get_search_provider_enabled ();
 
-    load_keyword_config ();
-    provider_settings = gsettings_common_get_settings ();
-    if (provider_settings != NULL)
-        g_signal_connect (provider_settings, "changed", G_CALLBACK (on_provider_settings_changed), NULL);
+    watch_provider_settings ();
 
     if (!force_kde && !force_gnome) {
         const gchar *desktop = g_getenv ("XDG_CURRENT_DESKTOP");

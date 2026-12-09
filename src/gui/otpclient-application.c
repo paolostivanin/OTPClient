@@ -321,6 +321,7 @@ typedef struct {
      * longer matches the active db_data is stale (the user switched database
      * or the target was replaced) and must be discarded. */
     gchar *db_path;
+    GCancellable *lookup;
 } ApplicationAsyncContext;
 
 static ApplicationAsyncContext *
@@ -340,20 +341,24 @@ application_async_context_free (ApplicationAsyncContext *ctx)
         return;
     g_weak_ref_clear (&ctx->app_ref);
     g_free (ctx->db_path);
+    g_clear_object (&ctx->lookup);
     g_free (ctx);
 }
 
-/* Cancels and replaces the keyring-lookup cancellable, returning the live
- * one. Called before every secret_password_lookup so that at most one lookup
- * is pending and a database switch can invalidate the previous one. */
-static GCancellable *
-begin_keyring_lookup (OTPClientApplication *self)
+static void on_secret_lookup_done (GObject *source, GAsyncResult *result, gpointer user_data);
+
+static void
+request_keyring_unlock (OTPClientApplication *self)
 {
     if (self->keyring_cancellable != NULL)
         g_cancellable_cancel (self->keyring_cancellable);
     g_clear_object (&self->keyring_cancellable);
     self->keyring_cancellable = g_cancellable_new ();
-    return self->keyring_cancellable;
+    ApplicationAsyncContext *ctx = application_async_context_new (self);
+    ctx->lookup = g_object_ref (self->keyring_cancellable);
+    secret_password_lookup (OTPCLIENT_SCHEMA, ctx->lookup,
+                            on_secret_lookup_done, ctx,
+                            "string", ctx->db_path, NULL);
 }
 
 typedef struct {
@@ -507,7 +512,7 @@ on_password_change_done (GObject *source, GAsyncResult *result, gpointer user_da
              * since; without this the user would assume the new password. */
             gui_misc_send_notification (G_APPLICATION (self),
                 _("Password change failed"),
-                _("The database still uses its previous password."));
+                err != NULL ? err->message : _("The database still uses its previous password."));
         }
         g_clear_error (&err);
         return;
@@ -1001,22 +1006,7 @@ on_unlock_done (GObject      *source_object,
         return;
     }
 
-    /* Store password in secret service if enabled */
-    if (self->use_secret_service)
-    {
-        StorePasswordContext *ctx = g_new0 (StorePasswordContext, 1);
-        g_weak_ref_init (&ctx->app_ref, self);
-        ctx->clear_legacy_on_success = self->migrating_legacy_keyring;
-        secret_password_store (OTPCLIENT_SCHEMA,
-                               SECRET_COLLECTION_DEFAULT,
-                               "OTPClient database password",
-                               self->db_data->key,
-                               NULL,
-                               on_password_stored_gui,
-                               ctx,
-                               "string", self->db_data->db_path,
-                               NULL);
-    }
+    otpclient_application_store_verified_password (self, NULL);
 
     /* Issue #448: the password we just used came from the v4 legacy keyring
      * entry. It is now (or about to be) stored under the v5 db_path key, so
@@ -1201,18 +1191,20 @@ on_secret_lookup_done (GObject      *source,
     guint lookup_generation = ctx->lock_generation;
     g_autofree gchar *lookup_path = g_strdup (ctx->db_path);
     g_autoptr (OTPClientApplication) self = g_weak_ref_get (&ctx->app_ref);
+    g_autoptr (GCancellable) lookup = g_steal_pointer (&ctx->lookup);
     application_async_context_free (ctx);
 
     GError *err = NULL;
     gchar *password = secret_password_lookup_finish (result, &err);
 
-    if (self == NULL)
+    if (self == NULL || lookup != self->keyring_cancellable)
     {
         if (password != NULL)
             secret_password_free (password);
         g_clear_error (&err);
         return;
     }
+    g_clear_object (&self->keyring_cancellable);
     if (lookup_generation != self->lock_generation) {
         if (password != NULL)
             secret_password_free (password);
@@ -1229,6 +1221,14 @@ on_secret_lookup_done (GObject      *source,
         return;
     }
 
+    if (!self->use_secret_service || g_cancellable_is_cancelled (lookup)) {
+        if (password != NULL)
+            secret_password_free (password);
+        g_clear_error (&err);
+        if (!self->unlock_in_progress && !otpclient_application_is_db_unlocked (self))
+            lock_app_present_unlock_dialog (self);
+        return;
+    }
     if (g_error_matches (err, G_IO_ERROR, G_IO_ERROR_CANCELLED))
     {
         if (password != NULL)
@@ -1332,11 +1332,7 @@ init_database_request_key (OTPClientApplication *self)
 
     if (self->use_secret_service)
     {
-        secret_password_lookup (OTPCLIENT_SCHEMA, begin_keyring_lookup (self),
-                                on_secret_lookup_done,
-                                application_async_context_new (self),
-                                "string", self->db_data->db_path,
-                                NULL);
+        request_keyring_unlock (self);
     }
     else
     {
@@ -1614,6 +1610,25 @@ resolve_start_hidden (OTPClientApplication *self)
 }
 
 static void
+apply_secret_service_setting (OTPClientApplication *self, gboolean enabled)
+{
+    if (self->use_secret_service == enabled)
+        return;
+    self->use_secret_service = enabled;
+    if (!enabled && self->keyring_cancellable != NULL)
+        g_cancellable_cancel (self->keyring_cancellable);
+    if (self->window != NULL)
+        otpclient_window_invalidate_cross_db (self->window);
+}
+
+static void
+on_secret_service_setting_changed (GSettings *settings, const gchar *key,
+                                   OTPClientApplication *self)
+{
+    apply_secret_service_setting (self, g_settings_get_boolean (settings, key));
+}
+
+static void
 otpclient_application_startup (GApplication *application)
 {
     OTPClientApplication *self = OTPCLIENT_APPLICATION(application);
@@ -1636,6 +1651,8 @@ otpclient_application_startup (GApplication *application)
         self->auto_lock = g_settings_get_boolean (self->settings, "auto-lock");
         self->inactivity_timeout = read_inactivity_timeout (self->settings);
         self->use_dark_theme = g_settings_get_boolean (self->settings, "dark-theme");
+        g_signal_connect_object (self->settings, "changed::secret-service",
+                                 G_CALLBACK (on_secret_service_setting_changed), self, 0);
         self->use_secret_service = g_settings_get_boolean (self->settings, "secret-service");
         self->search_provider_enabled = g_settings_get_boolean (self->settings, "search-provider-enabled");
         self->search_provider_keyword = g_settings_get_string (self->settings, "search-provider-keyword");
@@ -1968,32 +1985,32 @@ otpclient_application_set_db_data (OTPClientApplication *self,
     database_data_free (self->db_data);
 
     self->db_data = db_data;
+    self->migrating_legacy_keyring = FALSE;
+    /* A missing or unreadable vault can disappear during a locked-session
+     * unlock. With no remaining handle there is no password to verify. */
+    if (db_data == NULL && self->app_locked) {
+        otpclient_application_set_app_locked (self, FALSE);
+        if (self->window != NULL) {
+            otpclient_window_set_locked_indicator (self->window, FALSE);
+            otpclient_window_set_db_actions_enabled (self->window, FALSE);
+        }
+    }
     return TRUE;
 }
 
 void
-otpclient_application_relocate_stored_password (OTPClientApplication *self,
+otpclient_application_store_verified_password (OTPClientApplication *self,
                                                 const gchar          *old_db_path)
 {
     g_return_if_fail (OTPCLIENT_IS_APPLICATION (self));
-    g_return_if_fail (old_db_path != NULL);
-
-    /* Nothing was ever stored, so there is nothing to move. */
-    if (!self->use_secret_service)
+    if (!self->use_secret_service || self->db_data == NULL || self->db_data->key == NULL)
         return;
 
-    if (self->db_data == NULL || self->db_data->key == NULL
-        || g_strcmp0 (old_db_path, self->db_data->db_path) == 0)
-        return;
-
-    /* The password has just been used to open the database, so it is verified,
-     * and the database it belongs to is now the active one: exactly the state
-     * in which on_unlock_done stores it. Without this, relocating leaves the
-     * entry keyed by a path nothing looks up again, and the next launch has no
-     * password to unlock with. */
     StorePasswordContext *ctx = g_new0 (StorePasswordContext, 1);
     g_weak_ref_init (&ctx->app_ref, self);
-    ctx->clear_path_on_success = g_strdup (old_db_path);
+    ctx->clear_legacy_on_success = self->migrating_legacy_keyring;
+    if (g_strcmp0 (old_db_path, self->db_data->db_path) != 0)
+        ctx->clear_path_on_success = g_strdup (old_db_path);
     secret_password_store (OTPCLIENT_SCHEMA,
                            SECRET_COLLECTION_DEFAULT,
                            "OTPClient database password",
@@ -2054,11 +2071,7 @@ otpclient_application_switch_to_db (OTPClientApplication *self,
 
     if (self->use_secret_service)
     {
-        secret_password_lookup (OTPCLIENT_SCHEMA, begin_keyring_lookup (self),
-                                on_secret_lookup_done,
-                                application_async_context_new (self),
-                                "string", db_path,
-                                NULL);
+        request_keyring_unlock (self);
     }
     else if (self->window != NULL)
     {
@@ -2170,9 +2183,7 @@ gboolean otpclient_application_get_use_secret_service (OTPClientApplication *sel
 void otpclient_application_set_use_secret_service (OTPClientApplication *self, gboolean use_ss)
 {
     g_return_if_fail (OTPCLIENT_IS_APPLICATION (self));
-    if (self->use_secret_service != use_ss && self->window != NULL)
-        otpclient_window_invalidate_cross_db (self->window);
-    self->use_secret_service = use_ss;
+    apply_secret_service_setting (self, use_ss);
     if (self->settings != NULL)
         g_settings_set_boolean (self->settings, "secret-service", use_ss);
 }
@@ -2411,10 +2422,7 @@ void otpclient_application_reload_settings (OTPClientApplication *self)
     self->auto_lock = g_settings_get_boolean (self->settings, "auto-lock");
     self->inactivity_timeout = read_inactivity_timeout (self->settings);
     self->use_dark_theme = g_settings_get_boolean (self->settings, "dark-theme");
-    gboolean old_use_secret_service = self->use_secret_service;
-    self->use_secret_service = g_settings_get_boolean (self->settings, "secret-service");
-    if (old_use_secret_service && !self->use_secret_service && self->window != NULL)
-        otpclient_window_invalidate_cross_db (self->window);
+    apply_secret_service_setting (self, g_settings_get_boolean (self->settings, "secret-service"));
     self->search_provider_enabled = g_settings_get_boolean (self->settings, "search-provider-enabled");
     g_free (self->search_provider_keyword);
     self->search_provider_keyword = g_settings_get_string (self->settings, "search-provider-keyword");

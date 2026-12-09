@@ -1,6 +1,8 @@
 #include <glib.h>
 #include <glib/gstdio.h>
+#include <string.h>
 #include "common.h"
+#include "import-export.h"
 #include "get-providers-data.h"
 #include "gquarks.h"
 
@@ -106,6 +108,68 @@ test_aegis_missing_token_fields_skipped (void)
     cleanup_tmp_json (dir, path);
 }
 
+static void
+test_aegis_v3_groups (void)
+{
+    gchar *dir = NULL;
+    gchar *path = write_tmp_json ("groups.json",
+        "{\"db\":{\"version\":3,\"groups\":[{\"uuid\":\"g1\",\"name\":\"Work\"},"
+        "{\"uuid\":\"g2\",\"name\":\"Personal\"}],\"entries\":[{\"type\":\"totp\","
+        "\"name\":\"alice\",\"groups\":[\"unknown\",\"g2\",\"g1\"],\"info\":{\"secret\":\"JBSWY3DPEHPK3PXP\","
+        "\"digits\":6,\"period\":30,\"algo\":\"SHA1\"}}]}}", &dir);
+    g_autoptr (OtpImportDiagnostics) diagnostics = otp_import_diagnostics_new ();
+    g_autoptr (GError) err = NULL;
+    GSList *otps = get_aegis_data_full (path, NULL, DEFAULT_MEMLOCK_VALUE, 0, diagnostics, &err);
+    g_assert_no_error (err);
+    g_assert_cmpuint (g_slist_length (otps), ==, 1);
+    g_assert_cmpstr (((otp_t *) otps->data)->group, ==, "Personal");
+    g_assert_cmpuint (diagnostics->skipped_invalid, ==, 0);
+    g_autofree gchar *details = otp_import_diagnostics_format (diagnostics);
+    g_assert_nonnull (strstr (details, "group"));
+    g_assert_null (strstr (details, "more."));
+    free_otps_gslist (otps);
+    cleanup_tmp_json (dir, path);
+}
+
+static void
+test_aegis_separate_keys (void)
+{
+    gchar *dir = NULL;
+    gchar *path = write_tmp_json ("encrypted.json", "", &dir);
+    json_t *tokens = json_array ();
+    json_array_append_new (tokens, build_json_obj ("TOTP", "alice", "A", "JBSWY3DPEHPK3PXP",
+                                                   6, "SHA1", 30, 0, NULL));
+    const gchar *password = "test password";
+    g_autofree gchar *message = export_aegis (path, password, tokens);
+    g_assert_null (message);
+    json_decref (tokens);
+
+    json_t *root = json_load_file (path, 0, NULL);
+    g_assert_nonnull (root);
+    json_t *slots = json_object_get (json_object_get (root, "header"), "slots");
+    json_t *slot = json_array_get (slots, 0);
+    json_t *params = json_object_get (slot, "key_params");
+    g_autofree guchar *salt = hexstr_to_bytes_exact (json_string_value (json_object_get (slot, "salt")), 32);
+    g_autofree guchar *nonce = hexstr_to_bytes_exact (json_string_value (json_object_get (params, "nonce")), 12);
+    g_autofree guchar *tag = hexstr_to_bytes_exact (json_string_value (json_object_get (params, "tag")), 16);
+    g_autofree guchar *wrapped = hexstr_to_bytes_exact (json_string_value (json_object_get (slot, "key")), 32);
+    g_assert_nonnull (salt);
+    g_assert_nonnull (nonce);
+    g_assert_nonnull (tag);
+    g_assert_nonnull (wrapped);
+    guchar wrapping_key[32], vault_key[32];
+    g_assert_cmpint (gcry_kdf_derive (password, strlen (password), GCRY_KDF_SCRYPT, 32768,
+                                     salt, 32, 1, sizeof wrapping_key, wrapping_key), ==, 0);
+    gcry_cipher_hd_t hd = open_cipher_and_set_data (wrapping_key, nonce, 12);
+    g_assert_nonnull (hd);
+    g_assert_cmpint (gcry_cipher_decrypt (hd, vault_key, sizeof vault_key, wrapped, 32), ==, 0);
+    g_assert_cmpint (gcry_cipher_checktag (hd, tag, 16), ==, 0);
+    g_assert_true (memcmp (vault_key, wrapping_key, sizeof vault_key) != 0);
+    gcry_cipher_close (hd);
+    json_decref (root);
+    cleanup_tmp_json (dir, path);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -113,6 +177,8 @@ main (int argc, char **argv)
     gchar *init_err = init_libs (DEFAULT_MEMLOCK_VALUE);
     g_assert_null (init_err);
 
+    g_test_add_func ("/aegis/v3-groups", test_aegis_v3_groups);
+    g_test_add_func ("/aegis/separate-keys", test_aegis_separate_keys);
     g_test_add_func ("/malformed-aegis/missing-entries", test_aegis_missing_entries_rejected);
     g_test_add_func ("/malformed-aegis/bad-scrypt-n", test_aegis_bad_scrypt_n_rejected);
     g_test_add_func ("/malformed-aegis/bad-scrypt-p", test_aegis_bad_scrypt_p_rejected);

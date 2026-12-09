@@ -83,6 +83,77 @@ complete_file_save (const gchar *path)
                                  "Cancelled by test");
 }
 
+static gboolean intercept_open;
+static GTask *pending_open;
+static gboolean delay_lookup;
+static GTask *pending_lookup;
+
+void __real_gtk_file_dialog_open (GtkFileDialog *, GtkWindow *, GCancellable *,
+                                  GAsyncReadyCallback, gpointer);
+GFile *__real_gtk_file_dialog_open_finish (GtkFileDialog *, GAsyncResult *, GError **);
+
+void
+__wrap_gtk_file_dialog_open (GtkFileDialog *dialog, GtkWindow *parent,
+                             GCancellable *cancellable, GAsyncReadyCallback callback,
+                             gpointer user_data)
+{
+    if (!intercept_open) {
+        __real_gtk_file_dialog_open (dialog, parent, cancellable, callback, user_data);
+        return;
+    }
+    g_assert_null (pending_open);
+    pending_open = g_task_new (dialog, cancellable, callback, user_data);
+}
+
+GFile *
+__wrap_gtk_file_dialog_open_finish (GtkFileDialog *dialog, GAsyncResult *result, GError **error)
+{
+    if (!intercept_open)
+        return __real_gtk_file_dialog_open_finish (dialog, result, error);
+    return g_task_propagate_pointer (G_TASK (result), error);
+}
+
+static void
+choose_existing_file (const gchar *path)
+{
+    g_autoptr (GTask) task = g_steal_pointer (&pending_open);
+    g_assert_nonnull (task);
+    g_task_return_pointer (task, g_file_new_for_path (path), g_object_unref);
+}
+
+void __real_secret_password_lookup (const SecretSchema *, GCancellable *,
+                                    GAsyncReadyCallback, gpointer, ...);
+gchar *__real_secret_password_lookup_finish (GAsyncResult *, GError **);
+
+void
+__wrap_secret_password_lookup (const SecretSchema *schema, GCancellable *cancellable,
+                               GAsyncReadyCallback callback, gpointer data, ...)
+{
+    if (!delay_lookup) {
+        va_list args;
+        va_start (args, data);
+        const gchar *attribute = va_arg (args, const gchar *);
+        const gchar *value = va_arg (args, const gchar *);
+        g_assert_null (va_arg (args, const gchar *));
+        va_end (args);
+        __real_secret_password_lookup (schema, cancellable, callback, data, attribute, value, NULL);
+        return;
+    }
+    g_assert_null (pending_lookup);
+    pending_lookup = g_task_new (NULL, cancellable, callback, data);
+    /* Model a backend delivering a success after it received cancellation. */
+    g_task_set_check_cancellable (pending_lookup, FALSE);
+    g_task_set_source_tag (pending_lookup, __wrap_secret_password_lookup);
+}
+
+gchar *
+__wrap_secret_password_lookup_finish (GAsyncResult *result, GError **error)
+{
+    if (g_async_result_is_tagged (result, __wrap_secret_password_lookup))
+        return g_task_propagate_pointer (G_TASK (result), error);
+    return __real_secret_password_lookup_finish (result, error);
+}
+
 gchar *
 __wrap_secret_password_lookup_sync (const SecretSchema *schema,
                                     GCancellable *cancellable,
@@ -816,7 +887,7 @@ test_dialog_lock_and_export_validation (void)
     g_assert_false (gtk_widget_get_sensitive (button));
     gtk_editable_set_text (GTK_EDITABLE (confirm), "export-password");
     g_assert_true (gtk_widget_get_sensitive (button));
-    GtkWidget *secret = find_widget (GTK_WIDGET (all[1]), ADW_TYPE_ENTRY_ROW, "Secret (Base32) or otpauth:// URI");
+    GtkWidget *secret = find_widget (GTK_WIDGET (all[1]), ADW_TYPE_PASSWORD_ENTRY_ROW, "Secret (Base32) or otpauth:// URI");
     g_assert_nonnull (secret);
     gtk_editable_set_text (GTK_EDITABLE (secret), REVIEW_SECRET);
     settle ();
@@ -978,6 +1049,36 @@ find_label_containing (GtkWidget *parent, const gchar *needle)
         if (found != NULL) return found;
     }
     return NULL;
+}
+
+static void
+test_export_active_database (void)
+{
+    ReviewFixture fixture;
+    g_autoptr (OTPEntry) entry = attach_fixture (&fixture);
+    g_autoptr (GFile) database = g_file_new_for_path (fixture.path);
+    g_autoptr (GBytes) before = g_file_load_bytes (database, NULL, NULL, NULL);
+    g_assert_nonnull (before);
+    g_autofree gchar *alias = g_build_filename (fixture.dir, "alias.json", NULL);
+    g_assert_cmpint (link (fixture.path, alias), ==, 0);
+    const gchar *paths[] = {fixture.path, alias};
+    intercept_file_save = TRUE;
+    for (guint i = 0; i < G_N_ELEMENTS (paths); i++) {
+        g_autoptr (ExportDialog) dialog = present_export (&fixture, 1);
+        complete_file_save (paths[i]);
+        settle ();
+        GtkWidget *reason = find_label_containing (GTK_WIDGET (dialog), "active database");
+        g_assert_nonnull (reason);
+        g_assert_true (gtk_widget_get_visible (reason));
+        g_autoptr (GFile) file = g_file_new_for_path (paths[i]);
+        g_autoptr (GBytes) after = g_file_load_bytes (file, NULL, NULL, NULL);
+        g_assert_nonnull (after);
+        g_assert_true (g_bytes_equal (before, after));
+        adw_dialog_force_close (ADW_DIALOG (dialog));
+        settle ();
+    }
+    intercept_file_save = FALSE;
+    review_fixture_clear (&fixture);
 }
 
 /* The note PasswordStrengthWidget shows after Generate. */
@@ -3046,6 +3147,143 @@ test_quit_waits_for_password_change (gconstpointer data)
     review_fixture_clear (&fixture);
 }
 
+static void
+test_database_picker_preserves_active_database (void)
+{
+    SavedDbConfig saved;
+    saved_db_config_take (&saved);
+    ReviewFixture first, second, third;
+    g_autoptr (OTPEntry) active_entry = attach_fixture (&first);
+    review_fixture_init (&second);
+    review_fixture_init (&third);
+    otpclient_window_add_database (win, "First", first.path);
+    otpclient_window_add_database (win, "Second", second.path);
+    otpclient_window_add_database (win, "Third", third.path);
+    guint n = g_list_model_get_n_items (G_LIST_MODEL (win->db_store));
+    otpclient_window_select_database (win, n - 3);
+    otpclient_window_start_otp_timer (win);
+    guint timer = win->otp_refresh_timer_id;
+
+    /* Enter an extensionless name whose final .enc destination already exists. */
+    g_autoptr (GBytes) before = NULL;
+    g_autoptr (GFile) existing = g_file_new_for_path (second.path);
+    before = g_file_load_bytes (existing, NULL, NULL, NULL);
+    intercept_file_save = TRUE;
+    g_signal_emit_by_name (win->new_db_button, "clicked");
+    g_autofree gchar *basename = g_build_filename (second.dir, "tokens", NULL);
+    complete_file_save (basename);
+    settle ();
+    fill_row (top_dialog (), "New Password", NEW_PASSWORD);
+    fill_row (top_dialog (), "Confirm Password", NEW_PASSWORD);
+    click (button_of (top_dialog (), "Create"));
+    intercept_file_save = FALSE;
+    g_autoptr (GBytes) after = g_file_load_bytes (existing, NULL, NULL, NULL);
+    g_assert_true (g_bytes_equal (before, after));
+    g_assert_true (otpclient_application_get_db_data (app) == first.db);
+    g_assert_cmpuint (win->otp_refresh_timer_id, ==, timer);
+    g_autoptr (OTPEntry) displayed = g_list_model_get_item (G_LIST_MODEL (win->otp_store), 0);
+    g_assert_true (active_entry == displayed);
+
+    intercept_open = TRUE;
+    otpclient_window_present_open_database (win, NULL);
+    choose_existing_file (second.path);
+    settle ();
+    AdwDialog *dialog = top_dialog ();
+    fill_row (dialog, "Password", "wrong-password");
+    click (button_of (dialog, "Unlock"));
+    g_assert_true (top_dialog () == dialog);
+    g_assert_true (otpclient_application_get_db_data (app) == first.db);
+    g_assert_cmpuint (win->otp_refresh_timer_id, ==, timer);
+    g_clear_object (&displayed);
+    displayed = g_list_model_get_item (G_LIST_MODEL (win->otp_store), 0);
+    g_assert_true (active_entry == displayed);
+
+    otpclient_application_set_use_secret_service (app, TRUE);
+    guint stores = password_store_calls;
+    fill_row (dialog, "Password", "test-password");
+    click (button_of (dialog, "Unlock"));
+    intercept_open = FALSE;
+    g_assert_null (top_dialog ());
+    g_assert_cmpstr (otpclient_application_get_db_data (app)->db_path, ==, second.path);
+    g_assert_cmpint (otpclient_window_get_selected_db_index (win), ==, (gint) n - 2);
+    g_assert_cmpuint (g_list_model_get_n_items (G_LIST_MODEL (win->db_store)), ==, n);
+    g_assert_cmpuint (password_store_calls, ==, stores + 1);
+    g_assert_cmpstr (stored_password_path, ==, second.path);
+    otpclient_application_set_use_secret_service (app, FALSE);
+
+    remove_sidebar_entry (third.path);
+    gui_misc_save_db_path_to_cfg (first.path);
+    g_assert_true (gtk_widget_activate_action (GTK_WIDGET (win), "win.remove-db", NULL));
+    settle ();
+    click (button_of (top_dialog (), "Remove"));
+    g_assert_null (otpclient_application_get_db_data (app));
+    g_assert_cmpuint (win->otp_refresh_timer_id, ==, 0);
+    g_assert_cmpstr (visible_page (), ==, "no-db");
+    g_assert_false (gtk_widget_is_sensitive (win->otp_list));
+    g_assert_false (gtk_widget_is_sensitive (win->lock_button));
+
+    g_action_group_activate_action (G_ACTION_GROUP (app), "lock", NULL);
+    g_assert_false (otpclient_application_get_app_locked (app));
+    g_assert_null (top_dialog ());
+    GtkListBox *list = GTK_LIST_BOX (win->database_list);
+    gtk_list_box_select_row (list, gtk_list_box_get_row_at_index (list, n - 3));
+    settle ();
+    fill_row (top_dialog (), "Password", "test-password");
+    click (button_of (top_dialog (), "Unlock"));
+    wait_for_unlock ();
+    g_assert_cmpstr (otpclient_application_get_db_data (app)->db_path, ==, first.path);
+    g_assert_true (gtk_widget_activate_action (GTK_WIDGET (win), "win.remove-db", NULL));
+    settle ();
+    click (button_of (top_dialog (), "Remove"));
+    g_assert_null (otpclient_application_get_db_data (app));
+
+    g_autofree gchar *backup_path = g_build_filename (second.dir, "backup.bak", NULL);
+    g_assert_cmpint (g_rename (second.path, backup_path), ==, 0);
+    intercept_open = TRUE;
+    g_assert_true (gtk_widget_activate_action (GTK_WIDGET (win), "win.restore-tokens", NULL));
+    choose_existing_file (backup_path);
+    settle ();
+    fill_row (top_dialog (), "Password", "test-password");
+    click (button_of (top_dialog (), "Unlock"));
+    g_assert_cmpstr (otpclient_application_get_db_data (app)->db_path, ==, backup_path);
+    g_assert_cmpstr (visible_page (), ==, "list");
+    intercept_open = FALSE;
+    remove_sidebar_entry (backup_path);
+    saved_db_config_restore (&saved);
+    review_fixture_clear (&third);
+    review_fixture_clear (&second);
+    review_fixture_clear (&first);
+}
+
+static void
+test_revoked_keyring_lookup (void)
+{
+    ReviewFixture first, second;
+    g_autoptr (OTPEntry) entry = attach_fixture (&first);
+    review_fixture_init (&second);
+    otpclient_application_set_use_secret_service (app, TRUE);
+    delay_lookup = TRUE;
+    otpclient_application_switch_to_db (app, second.path);
+    g_assert_nonnull (pending_lookup);
+    g_autoptr (GSettings) settings = gsettings_common_get_settings ();
+    g_settings_set_boolean (settings, "secret-service", FALSE);
+    settle ();
+    g_assert_true (g_cancellable_is_cancelled (g_task_get_cancellable (pending_lookup)));
+    g_task_return_pointer (pending_lookup, g_strdup ("test-password"), g_free);
+    g_clear_object (&pending_lookup);
+    settle ();
+    delay_lookup = FALSE;
+    g_assert_false (otpclient_application_is_unlocking (app));
+    g_assert_null (otpclient_application_get_db_data (app)->in_memory_json_data);
+    g_assert_true (PASSWORD_IS_DIALOG (top_dialog ()));
+    fill_row (top_dialog (), "Password", "test-password");
+    click (button_of (top_dialog (), "Unlock"));
+    wait_for_unlock ();
+    g_assert_true (otpclient_application_is_db_unlocked (app));
+    review_fixture_clear (&second);
+    review_fixture_clear (&first);
+}
+
 /* #475: with a compiled 5.3.0 schema found ahead of the current one, the app
  * aborted at startup on the first read of tray-icon-style. In the child, main()
  * starts the app and builds the window against such a schema, so reaching the
@@ -3095,6 +3333,8 @@ main (int argc, char **argv)
     g_object_set (gtk_settings_get_default (), "gtk-enable-animations", FALSE, NULL);
     win = OTPCLIENT_WINDOW (otpclient_application_get_window (app));
     otpclient_application_set_disable_notifications (app, TRUE);
+    g_test_add_func ("/gui-flows/database-picker-and-recovery", test_database_picker_preserves_active_database);
+    g_test_add_func ("/gui-flows/revoked-keyring-lookup", test_revoked_keyring_lookup);
     g_test_add_func ("/gui-flows/hotp-and-clipboard", test_hotp_and_clipboard);
     g_test_add_func ("/gui-flows/quarantine-review-delete", test_quarantine_review_can_delete_preserved_token);
     g_test_add_func ("/gui-flows/quarantine-review-repair", test_quarantine_review_repairs_and_validates_token);
@@ -3111,6 +3351,7 @@ main (int argc, char **argv)
     g_test_add_func ("/gui-flows/dialog-lock-and-export-validation", test_dialog_lock_and_export_validation);
     g_test_add_func ("/gui-flows/export-file-types", test_export_file_types);
     g_test_add_func ("/gui-flows/export-extension-overwrite", test_export_extension_overwrite);
+    g_test_add_func ("/gui-flows/export-active-database", test_export_active_database);
     g_test_add_func ("/gui-flows/manual-add-rejected-uri", test_manual_add_reports_rejected_uri);
     g_test_add_func ("/gui-flows/cross-database-watch", test_cross_database_sources_watched_before_load);
     g_test_add_data_func ("/gui-flows/cross-database-locked-search",

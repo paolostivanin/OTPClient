@@ -159,23 +159,25 @@ test_password_change_then_reload (void)
     g_assert_no_error (err);
     g_assert_cmpstr (writer->key, ==, "new-password");
 
-    /* Old password must fail. */
-    DatabaseData *reader_old = database_data_new (path, DEFAULT_MEMLOCK_VALUE);
-    reader_old->key = secure_strdup ("old-password");
-    load_db (reader_old, &err);
-    g_assert_nonnull (err);
-    g_assert_cmpuint (err->domain, ==, bad_tag_gquark ());
-    g_clear_error (&err);
-    database_data_free (reader_old);
+    g_autofree gchar *backup_path = g_strconcat (path, ".bak", NULL);
+    const gchar *paths[] = {path, backup_path};
+    for (guint i = 0; i < G_N_ELEMENTS (paths); i++) {
+        DatabaseData *reader = database_data_new (paths[i], DEFAULT_MEMLOCK_VALUE);
+        reader->key = secure_strdup ("old-password");
+        load_db (reader, &err);
+        g_assert_nonnull (err);
+        g_assert_cmpuint (err->domain, ==, bad_tag_gquark ());
+        g_clear_error (&err);
+        database_data_free (reader);
 
-    /* New password must succeed and yield the original JSON. */
-    DatabaseData *reader_new = database_data_new (path, DEFAULT_MEMLOCK_VALUE);
-    reader_new->key = secure_strdup ("new-password");
-    load_db (reader_new, &err);
-    g_assert_no_error (err);
-    g_assert_nonnull (reader_new->in_memory_json_data);
-    g_assert_cmpint (json_array_size (reader_new->in_memory_json_data), ==, 2);
-    database_data_free (reader_new);
+        reader = database_data_new (paths[i], DEFAULT_MEMLOCK_VALUE);
+        reader->key = secure_strdup ("new-password");
+        load_db (reader, &err);
+        g_assert_no_error (err);
+        g_assert_true (json_equal (reader->in_memory_json_data, writer->in_memory_json_data));
+        g_assert_true (gcry_is_secure (reader->cached_key));
+        database_data_free (reader);
+    }
 
     cleanup_tmp_db (writer, dir, path);
 }
@@ -197,14 +199,18 @@ test_kdf_param_update_then_reload (void)
     g_assert_true (db_update_kdf_params (writer, new_iter, new_mc, new_para, &err));
     g_assert_no_error (err);
 
-    DatabaseData *reader = database_data_new (path, DEFAULT_MEMLOCK_VALUE);
-    reader->key = secure_strdup ("test-password");
-    load_db (reader, &err);
-    g_assert_no_error (err);
-    g_assert_cmpint (reader->argon2id_iter,        ==, new_iter);
-    g_assert_cmpint (reader->argon2id_memcost,     ==, new_mc);
-    g_assert_cmpint (reader->argon2id_parallelism, ==, new_para);
-    database_data_free (reader);
+    g_autofree gchar *backup = g_strconcat (path, ".bak", NULL);
+    const gchar *paths[] = {path, backup};
+    for (guint i = 0; i < G_N_ELEMENTS (paths); i++) {
+        DatabaseData *reader = database_data_new (paths[i], DEFAULT_MEMLOCK_VALUE);
+        reader->key = secure_strdup ("test-password");
+        load_db (reader, &err);
+        g_assert_no_error (err);
+        g_assert_cmpint (reader->argon2id_iter, ==, new_iter);
+        g_assert_cmpint (reader->argon2id_memcost, ==, new_mc);
+        g_assert_cmpint (reader->argon2id_parallelism, ==, new_para);
+        database_data_free (reader);
+    }
 
     cleanup_tmp_db (writer, dir, path);
 }
@@ -283,7 +289,7 @@ test_purge_then_reload (void)
     g_assert_null (db->key);
     g_assert_null (db->in_memory_json_data);
     g_assert_null (db->committed_json_data);
-    g_assert_null (db->cached_derived_key);
+    g_assert_null (db->cached_key);
     g_assert_false (db->has_cached_key);
     g_assert_nonnull (db->db_path);
 

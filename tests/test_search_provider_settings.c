@@ -1,8 +1,8 @@
-/* Use the real D-Bus method handlers with a synthetic cached search result;
- * no keyring, notifications, clipboard tools or real databases are involved. */
+/* Use the real D-Bus handlers with fixture data and an isolated session. */
 #define main search_provider_main
 #include "../src/search-provider/search-provider.c"
 #undef main
+#include <glib/gstdio.h>
 
 static GDBusConnection *test_bus;
 static GVariant *reply;
@@ -41,6 +41,7 @@ seed_cached_entry (void)
     entry->id = g_strdup ("0:0");
     entry->label = g_strdup ("alice");
     entry->issuer = g_strdup ("Example");
+    entry->db_name = g_strdup ("Work");
     entry->label_fold = g_strdup ("alice");
     entry->issuer_fold = g_strdup ("example");
     entry->db_path = g_strdup ("/synthetic-test.enc");
@@ -65,14 +66,26 @@ test_live_settings (void)
     g_settings_set_boolean (provider_settings, "search-provider-enabled", TRUE);
     g_settings_set_string (provider_settings, "search-provider-keyword", "otp");
     seed_cached_entry ();
-    assert_result_count (FALSE, "otp alice", 1);
+    const gchar *terms[] = { "otp", "alice", NULL };
+    g_autoptr (GVariant) search = call_method (FALSE, "GetInitialResultSet", g_variant_new ("(^as)", terms));
+    g_auto (GStrv) ids = NULL;
+    g_variant_get (search, "(^as)", &ids);
+    g_assert_cmpuint (g_strv_length (ids), ==, 1);
+    g_autoptr (GVariant) meta = call_method (FALSE, "GetResultMetas", g_variant_new ("(^as)", ids));
+    g_autoptr (GVariant) records = g_variant_get_child_value (meta, 0);
+    g_assert_cmpuint (g_variant_n_children (records), ==, 1);
+    g_autoptr (GVariant) record = g_variant_get_child_value (records, 0);
+    const gchar *description = NULL;
+    g_assert_true (g_variant_lookup (record, "description", "&s", &description));
+    g_assert_cmpstr (description, ==, "Work - Example");
     assert_result_count (TRUE, "otp alice", 1);
     g_assert_cmpuint (g_hash_table_size (g_activation_caps), ==, 2);
 
     DatabaseData *db = database_data_new ("/synthetic-test.enc", DEFAULT_MEMLOCK_VALUE);
     db->has_cached_key = TRUE;
-    db->cached_derived_key = gcry_calloc_secure (1, ARGON2ID_KEYLEN);
+    db->cached_key = gcry_calloc_secure (1, sizeof *db->cached_key);
     kdf_cache_capture_from_db_data (db, db->db_path);
+    g_assert_true (gcry_is_secure (g_hash_table_lookup (g_kdf_cache, db->db_path)));
     database_data_free (db);
     guint64 before = delivery_generation;
     g_settings_set_boolean (provider_settings, "search-provider-enabled", FALSE);
@@ -94,6 +107,78 @@ test_live_settings (void)
     g_settings_set_boolean (provider_settings, "secret-service", FALSE);
     assert_result_count (FALSE, "codes alice", 0);
     g_assert_null (cached_entries);
+}
+
+static void
+test_revoked_reload (gconstpointer key_data)
+{
+    const gchar *key = key_data;
+    g_settings_set_boolean (provider_settings, "secret-service", TRUE);
+    g_settings_set_boolean (provider_settings, "search-provider-enabled", TRUE);
+    g_settings_set_string (provider_settings, "search-provider-keyword", "otp");
+    g_autoptr (GError) err = NULL;
+    g_autofree gchar *dir = g_dir_make_tmp ("otpclient-reload-XXXXXX", &err);
+    g_assert_no_error (err);
+    g_autofree gchar *path = g_build_filename (dir, "test.enc", NULL);
+    global_max_file_size = DEFAULT_MEMLOCK_VALUE;
+    DatabaseData *db = database_data_new (path, global_max_file_size);
+    db->key = secure_strdup ("fixture");
+    db->argon2id_iter = ARGON2ID_MIN_ITER;
+    db->argon2id_memcost = ARGON2ID_MIN_MC;
+    db->argon2id_parallelism = ARGON2ID_MIN_PARAL;
+    db->in_memory_json_data = json_array ();
+    json_t *token = build_json_obj ("TOTP", NULL, "Example", "JBSWY3DPEHPK3PXP",
+                                    6, "SHA1", 30, 0, NULL);
+    json_object_del (token, "label");
+    json_array_append_new (db->in_memory_json_data, token);
+    update_db (db, &err);
+    g_assert_no_error (err);
+    g_autoptr (GPtrArray) warm = g_ptr_array_new_with_free_func ((GDestroyNotify) otp_search_entry_free);
+    load_entries_from_db (warm, path, NULL, 0, "fixture");
+    g_assert_cmpuint (warm->len, ==, 1);
+    OtpSearchEntry *entry = g_ptr_array_index (warm, 0);
+    g_assert_cmpstr (entry->label, ==, "Example");
+    g_assert_cmpstr (entry->db_name, ==, "test.enc");
+    g_assert_true (token_obj_matches_identity (token, entry->token_identity));
+    g_assert_true (g_hash_table_contains (g_kdf_cache, path));
+    database_data_free (db);
+
+    EntriesReload *old = g_new0 (EntriesReload, 1);
+    old->entries = g_ptr_array_new_with_free_func ((GDestroyNotify) otp_search_entry_free);
+    old->generation = delivery_generation;
+    old->total = 1;
+    old->cur_path = path;
+    entries_reload = old;
+    entries_reload_arm_keyring_guard (old);
+    g_autoptr (GCancellable) guard = g_object_ref (old->keyring_cancellable);
+
+    /* A completed keyring call can deliver its password even after cancellation. */
+    g_autoptr (GTask) lookup = g_task_new (NULL, NULL, NULL, NULL);
+    SecretValue *secret = secret_value_new ("fixture", -1, "text/plain");
+    g_task_return_pointer (lookup, secret_value_unref_to_password (secret, NULL),
+                           (GDestroyNotify) secret_password_free);
+    if (g_str_equal (key, "db-list"))
+        g_settings_set_value (provider_settings, key, g_variant_new_parsed ("[('Other', '/other.enc')]"));
+    else if (g_str_equal (key, "db-path"))
+        g_settings_set_string (provider_settings, key, "/other.enc");
+    else
+        g_settings_set_boolean (provider_settings, key, FALSE);
+    g_assert_true (g_cancellable_is_cancelled (guard));
+    g_assert_null (entries_reload);
+    g_assert_cmpuint (delivery_generation, >, old->generation);
+
+    EntriesReload next = { 0 };
+    entries_reload = &next;
+    on_reload_password (NULL, G_ASYNC_RESULT (lookup), old);
+    g_assert_true (entries_reload == &next);
+    g_assert_null (cached_entries);
+    g_assert_true (g_kdf_cache == NULL || g_hash_table_size (g_kdf_cache) == 0);
+    entries_reload = NULL;
+    g_settings_reset (provider_settings, key);
+    g_autofree gchar *lock = g_strconcat (path, ".lock", NULL);
+    g_unlink (lock);
+    g_assert_cmpint (g_unlink (path), ==, 0);
+    g_assert_cmpint (g_rmdir (dir), ==, 0);
 }
 
 static json_t *
@@ -166,9 +251,7 @@ main (int argc, char **argv)
     GError *err = NULL;
     test_bus = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, &err);
     g_assert_no_error (err);
-    provider_settings = gsettings_common_get_settings ();
-    load_keyword_config ();
-    g_signal_connect (provider_settings, "changed", G_CALLBACK (on_provider_settings_changed), NULL);
+    watch_provider_settings ();
     GDBusNodeInfo *gnome = g_dbus_node_info_new_for_xml (gnome_introspection_xml, &err);
     g_assert_no_error (err);
     GDBusNodeInfo *kde = g_dbus_node_info_new_for_xml (krunner_introspection_xml, &err);
@@ -178,6 +261,9 @@ main (int argc, char **argv)
     guint kn = g_dbus_connection_register_object (test_bus, KRUNNER_PATH, kde->interfaces[0], &k_vtable, NULL, NULL, &err);
     g_assert_no_error (err);
     g_test_add_func ("/search-provider/live-settings", test_live_settings);
+    g_test_add_data_func ("/search-provider/reload/disable", "search-provider-enabled", test_revoked_reload);
+    g_test_add_data_func ("/search-provider/reload/db-list", "db-list", test_revoked_reload);
+    g_test_add_data_func ("/search-provider/reload/db-path", "db-path", test_revoked_reload);
     g_test_add_func ("/search-provider/token-identity", test_token_identity_unambiguous);
     g_test_add_func ("/search-provider/token-identity-ambiguous", test_token_identity_ambiguous_rejected);
     int result = g_test_run ();

@@ -4,6 +4,8 @@
 #include <jansson.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/resource.h>
+#include <signal.h>
 #include "common.h"
 #include "db-common.h"
 #include "gquarks.h"
@@ -479,48 +481,43 @@ test_lock_unsupported_everywhere_warns_once (void)
     cleanup_db_data (db_data, dir, path);
 }
 
-/* The v1/v2 -> v3 migration decrefs in_memory_json_data before re-reading the
- * file it just rewrote. If that re-read fails, load_db used to return with the
- * pointer still set, and database_data_purge_secrets decrefed the same object a
- * second time. Under ASan this aborts; without it, it silently corrupts the
- * jansson allocator, which here is libgcrypt secure memory. */
+/* A v1 fixture using PBKDF2-SHA512, bytes 0..15 as IV, bytes 16..47 as
+ * salt, and the 48-byte header as GCM associated data. */
 static void
-test_migration_decrypt_failure_no_double_free (void)
+test_legacy_read_does_not_migrate (void)
 {
-    gchar *dir = NULL;
-    gchar *path = NULL;
-    DatabaseData *db_data = make_db_data (&dir, &path);
-
-    /* Write a real database first, so load_db has something to read. */
+    const gchar *fixture =
+        "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4v"
+        "zI2BpyNcv6Gn9oe9nJ65dvAZst0UrXSt5QWzoT0lAOAsKOvoM5C+Ak59sja6XoSs"
+        "SKNjRAkyHdvu2AvrleXFr7ukFWWZ4Im54BdMQ/1GCAcZMnwoR/0k0T354ewW7Aj"
+        "Z5tnp/S2FFWp0TpB72mCGe0jBcb55IffhH1XrUnW2IGjlNWiUCAg=";
+    gsize size;
+    g_autofree guchar *bytes = g_base64_decode (fixture, &size);
     GError *err = NULL;
-    g_assert_true (db_transaction (db_data, append_token_mutation, NULL, &err));
+    gchar *dir = g_dir_make_tmp ("otpclient-legacy-XXXXXX", &err);
     g_assert_no_error (err);
-    database_data_free (db_data);
+    gchar *path = g_build_filename (dir, "legacy.enc", NULL);
+    g_autofree gchar *bak = g_strconcat (path, ".bak", NULL);
+    g_assert_true (g_file_set_contents (path, (const gchar *) bytes, size, &err));
+    DatabaseData *db = database_data_new (path, DEFAULT_MEMLOCK_VALUE);
+    db->key = secure_strdup ("legacy");
+    load_db (db, &err);
+    g_assert_no_error (err);
+    g_assert_cmpint (db->current_db_version, ==, 1);
+    g_assert_cmpuint (json_array_size (db->in_memory_json_data), ==, 1);
+    g_autofree gchar *readback = NULL;
+    gsize read_len;
+    g_assert_true (g_file_get_contents (path, &readback, &read_len, &err));
+    g_assert_cmpmem (readback, read_len, bytes, size);
+    g_assert_false (g_file_test (bak, G_FILE_TEST_EXISTS));
 
-    db_data = database_data_new (path, DEFAULT_MEMLOCK_VALUE);
-    db_data->key = secure_strdup ("old-password");
-    db_data->argon2id_iter = ARGON2ID_MIN_ITER;
-    db_data->argon2id_memcost = ARGON2ID_MIN_MC;
-    db_data->argon2id_parallelism = ARGON2ID_MIN_PARAL;
-
-    /* load_db decrypts once to read the file, then again after the migration
-     * rewrite. Let the first through and fail the second, which is the one that
-     * runs with in_memory_json_data already decrefed. */
-    db_test_set_force_migration (TRUE);
-    db_test_fail_decrypt_after (1);
-
-    load_db (db_data, &err);
-    g_assert_nonnull (err);
-    g_clear_error (&err);
-
-    db_test_fail_decrypt_after (-1);
-    db_test_set_force_migration (FALSE);
-
-    /* The contract the fix restores: nothing left pointing at freed memory, so
-     * the free below is a single decref and not a second one. */
-    g_assert_null (db_data->in_memory_json_data);
-
-    cleanup_db_data (db_data, dir, path);
+    g_assert_true (db_transaction (db, append_token_mutation, NULL, &err));
+    g_assert_no_error (err);
+    g_assert_cmpint (db->current_db_version, ==, DB_VERSION);
+    g_clear_pointer (&readback, g_free);
+    g_assert_true (g_file_get_contents (bak, &readback, &read_len, &err));
+    g_assert_cmpmem (readback, read_len, bytes, size);
+    cleanup_db_data (db, dir, path);
 }
 
 /* The lock file next to the database cannot even be created: a read-only mount,
@@ -611,11 +608,7 @@ test_quarantine_append_failure_aborts_save (void)
     cleanup_db_data (db_data, dir, path);
 }
 
-/* L8: the post-save digest baseline is taken from the exact bytes the atomic
- * commit wrote. A normal save must arm the guard so an external modification
- * is still detected, and a failing baseline installation must leave the guard
- * explicitly disarmed instead of armed with a stale pre-write hash, which used
- * to block every later save with "Database changed on disk". */
+/* A failed digest calculation must preserve the baseline for retry. */
 static void
 test_committed_digest_baseline (void)
 {
@@ -639,25 +632,22 @@ test_committed_digest_baseline (void)
     g_clear_error (&err);
     cleanup_db_data (db_data, dir, path);
 
-    /* Injected baseline failure: the save still commits (the write has already
-     * happened at that point and cannot be rolled into a save failure), the
-     * guard is explicitly disarmed, and the next save is not blocked. */
+    /* The digest is staged before the rename. A hashing failure keeps the
+     * previous file and digest paired and the next save can retry. */
     db_data = make_db_data (&dir, &path);
     update_db (db_data, &err);
     g_assert_no_error (err);
-
+    guint8 digest[32];
+    memcpy (digest, db_data->loaded_file_digest, sizeof digest);
     db_test_set_fail_committed_digest (TRUE);
-    g_test_expect_message (NULL, G_LOG_LEVEL_WARNING,
-                           "*Could not baseline the committed database file*");
     update_db (db_data, &err);
     db_test_set_fail_committed_digest (FALSE);
-    g_assert_no_error (err);
-    g_test_assert_expected_messages ();
-    g_assert_false (db_data->has_loaded_file_digest);
-
+    g_assert_error (err, generic_error_gquark (), GENERIC_ERRCODE);
+    g_clear_error (&err);
+    g_assert_true (db_data->has_loaded_file_digest);
+    g_assert_cmpmem (digest, sizeof digest, db_data->loaded_file_digest, sizeof digest);
     update_db (db_data, &err);
     g_assert_no_error (err);
-    g_assert_true (db_data->has_loaded_file_digest);
 
     cleanup_db_data (db_data, dir, path);
 }
@@ -686,8 +676,10 @@ assert_no_temp_files (const gchar *dir)
     GDir *d = g_dir_open (dir, 0, NULL);
     g_assert_nonnull (d);
     const gchar *name;
-    while ((name = g_dir_read_name (d)) != NULL)
+    while ((name = g_dir_read_name (d)) != NULL) {
         g_assert_false (g_str_has_prefix (name, ".test.enc.tmp."));
+        g_assert_false (g_str_has_prefix (name, ".otpclient-export-"));
+    }
     g_dir_close (d);
 }
 
@@ -800,22 +792,248 @@ test_db_create_existing (void)
     cleanup_new_db (db_data, dir, path);
 }
 
-/* The control for the race above: an ordinary save still replaces whatever
- * is at the path, so the hook does reach the publish step and only
- * db_create refuses. */
 static void
-test_update_db_still_replaces (void)
+test_first_update_is_exclusive (void)
 {
     gchar *dir, *path;
     GError *err = NULL;
     DatabaseData *db_data = make_new_db_data (&dir, &path);
     db_test_set_before_publish (write_other_file, NULL);
     update_db (db_data, &err);
-    g_assert_no_error (err);
-    db_test_set_before_publish (NULL, NULL);
-    assert_loads_with (path, "new-password");
+    g_assert_error (err, G_FILE_ERROR, G_FILE_ERROR_EXIST);
+    g_clear_error (&err);
+    assert_other_file (path);
     assert_no_temp_files (dir);
     cleanup_new_db (db_data, dir, path);
+}
+
+static void
+test_create_from_import (void)
+{
+    gchar *dir, *path;
+    GError *err = NULL;
+    DatabaseData *db = make_new_db_data (&dir, &path);
+    OtpImportReport report = {0};
+    g_assert_false (db_create_from_otps (db, NULL, &report, &err));
+    g_assert_error (err, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
+    g_clear_error (&err);
+    g_assert_false (g_file_test (path, G_FILE_TEST_EXISTS));
+
+    gchar type[] = "HOTP", algorithm[] = "SHA1", account[] = "alice";
+    gchar issuer[] = "Example", secret[] = "JBSWY3DPEHPK3PXP";
+    otp_t imported = {
+        .type = type, .algo = algorithm, .digits = 6, .counter = 1234567,
+        .account_name = account, .issuer = issuer, .secret = secret
+    };
+    GSList list = {&imported, NULL};
+    db_test_set_before_publish (write_other_file, NULL);
+    g_assert_false (db_create_from_otps (db, &list, &report, &err));
+    db_test_set_before_publish (NULL, NULL);
+    g_assert_error (err, G_FILE_ERROR, G_FILE_ERROR_EXIST);
+    g_clear_error (&err);
+    assert_other_file (path);
+    g_assert_cmpuint (report.added, ==, 0);
+    g_assert_null (db->in_memory_json_data);
+    g_assert_null (db->committed_json_data);
+    g_assert_cmpint (g_unlink (path), ==, 0);
+
+    g_assert_true (db_create_from_otps (db, &list, &report, &err));
+    g_assert_no_error (err);
+    g_assert_cmpuint (report.added, ==, 1);
+    load_db (db, &err);
+    g_assert_no_error (err);
+    json_t *token = json_array_get (db->in_memory_json_data, 0);
+    g_assert_cmpint (json_integer_value (json_object_get (token, "counter")), ==, 1234567);
+    g_autofree gchar *bak = g_strconcat (path, ".bak", NULL);
+    g_assert_false (g_file_test (bak, G_FILE_TEST_EXISTS));
+    cleanup_new_db (db, dir, path);
+}
+
+static void
+test_moved_database_rejects_writes (void)
+{
+    gchar *dir, *path;
+    GError *err = NULL;
+    DatabaseData *db = make_db_data (&dir, &path);
+    update_db (db, &err);
+    g_assert_no_error (err);
+    g_autofree gchar *moved = g_strconcat (path, ".moved", NULL);
+    g_assert_cmpint (g_rename (path, moved), ==, 0);
+    g_assert_false (db_transaction (db, append_token_mutation, NULL, &err));
+    g_assert_nonnull (err);
+    g_clear_error (&err);
+    update_db (db, &err);
+    g_assert_nonnull (err);
+    g_clear_error (&err);
+    g_assert_false (g_file_test (path, G_FILE_TEST_EXISTS));
+    g_assert_cmpint (g_rename (moved, path), ==, 0);
+    cleanup_db_data (db, dir, path);
+}
+
+static void
+test_snapshot_failure_restores_without_allocation (void)
+{
+    gchar *dir, *path;
+    GError *err = NULL;
+    DatabaseData *db = make_db_data (&dir, &path);
+    update_db (db, &err);
+    g_assert_no_error (err);
+    guint8 digest[32];
+    memcpy (digest, db->loaded_file_digest, sizeof digest);
+    for (guint i = 0; i < 2; i++) {
+        g_assert_true (db_prepare_direct_edit (db, &err));
+        json_array_remove (db->in_memory_json_data, 0);
+        db_test_set_fail_snapshot (TRUE);
+        update_db (db, &err);
+        db_test_set_fail_snapshot (FALSE);
+        g_assert_error (err, G_IO_ERROR, G_IO_ERROR_NO_SPACE);
+        g_clear_error (&err);
+        g_assert_true (db->in_memory_json_data == db->committed_json_data);
+        g_assert_cmpuint (json_array_size (db->in_memory_json_data), ==, 1);
+        g_assert_cmpmem (digest, sizeof digest, db->loaded_file_digest, sizeof digest);
+    }
+    g_assert_true (db_transaction (db, append_token_mutation, NULL, &err));
+    g_assert_no_error (err);
+    g_assert_cmpuint (json_array_size (db->in_memory_json_data), ==, 2);
+    cleanup_db_data (db, dir, path);
+}
+
+static void
+move_live_during_backup (const gchar *publishing, gpointer data)
+{
+    if (!g_str_has_suffix (publishing, ".bak"))
+        return;
+    const gchar *live = data;
+    g_autofree gchar *moved = g_strconcat (live, ".moved", NULL);
+    g_assert_cmpint (g_rename (live, moved), ==, 0);
+}
+
+/* Use a real short write: even after bytes have reached the staged file,
+ * the previous backup and the original source must both remain intact. */
+static void
+test_backup_copy_preserves_files (void)
+{
+    gchar *dir, *path;
+    GError *err = NULL;
+    DatabaseData *db = make_db_data (&dir, &path);
+    update_db (db, &err);
+    g_assert_no_error (err);
+    g_autofree gchar *destination = g_strconcat (path, ".bak", NULL);
+    g_autofree gchar *alias = g_strconcat (path, ".alias", NULL);
+    g_autofree gchar *fifo = g_strconcat (path, ".fifo", NULL);
+    g_assert_true (g_file_set_contents (destination, "previous backup", -1, &err));
+
+    struct rlimit original;
+    g_assert_cmpint (getrlimit (RLIMIT_FSIZE, &original), ==, 0);
+    struct rlimit limit = original;
+    limit.rlim_cur = 8;
+    struct sigaction ignore = {.sa_handler = SIG_IGN}, previous;
+    g_assert_cmpint (sigaction (SIGXFSZ, &ignore, &previous), ==, 0);
+    g_assert_cmpint (setrlimit (RLIMIT_FSIZE, &limit), ==, 0);
+    g_autofree gchar *error = db_copy_to (path, destination);
+    g_assert_cmpint (setrlimit (RLIMIT_FSIZE, &original), ==, 0);
+    g_assert_cmpint (sigaction (SIGXFSZ, &previous, NULL), ==, 0);
+    g_assert_nonnull (error);
+    g_autofree gchar *contents = NULL;
+    g_assert_true (g_file_get_contents (destination, &contents, NULL, &err));
+    g_assert_cmpstr (contents, ==, "previous backup");
+    assert_no_temp_files (dir);
+
+    g_clear_pointer (&error, g_free);
+    error = db_copy_to (path, path);
+    g_assert_nonnull (error);
+    g_assert_cmpint (link (path, alias), ==, 0);
+    g_clear_pointer (&error, g_free);
+    error = db_copy_to (path, alias);
+    g_assert_nonnull (error);
+    g_assert_cmpint (g_unlink (alias), ==, 0);
+    g_assert_cmpint (symlink (path, alias), ==, 0);
+    g_clear_pointer (&error, g_free);
+    error = db_copy_to (path, alias);
+    g_assert_nonnull (error);
+
+    g_assert_cmpint (mkfifo (fifo, 0600), ==, 0);
+    g_clear_pointer (&error, g_free);
+    error = db_copy_to (fifo, destination);
+    g_assert_nonnull (error);
+    g_clear_pointer (&contents, g_free);
+    g_assert_true (g_file_get_contents (destination, &contents, NULL, &err));
+    g_assert_cmpstr (contents, ==, "previous backup");
+    g_clear_pointer (&error, g_free);
+    error = db_copy_to (path, destination);
+    g_assert_null (error);
+    struct stat dest_stat;
+    g_assert_cmpint (g_stat (destination, &dest_stat), ==, 0);
+    g_assert_cmpint (dest_stat.st_mode & 0777, ==, 0600);
+    DatabaseData *reader = database_data_new (destination, DEFAULT_MEMLOCK_VALUE);
+    reader->key = secure_strdup ("old-password");
+    load_db (reader, &err);
+    g_assert_no_error (err);
+    g_assert_true (json_equal (db->in_memory_json_data, reader->in_memory_json_data));
+    database_data_free (reader);
+    g_unlink (alias);
+    g_unlink (fifo);
+    assert_no_temp_files (dir);
+    cleanup_db_data (db, dir, path);
+}
+
+static void
+test_database_moved_while_copying_backup (void)
+{
+    gchar *dir, *path;
+    GError *err = NULL;
+    DatabaseData *db = make_db_data (&dir, &path);
+    update_db (db, &err);
+    g_assert_no_error (err);
+    db_test_set_before_publish (move_live_during_backup, path);
+    g_assert_false (db_transaction (db, append_token_mutation, NULL, &err));
+    db_test_set_before_publish (NULL, NULL);
+    g_assert_nonnull (err);
+    g_clear_error (&err);
+    g_assert_false (g_file_test (path, G_FILE_TEST_EXISTS));
+    g_assert_cmpuint (json_array_size (db->in_memory_json_data), ==, 1);
+    g_autofree gchar *moved = g_strconcat (path, ".moved", NULL);
+    g_assert_cmpint (g_rename (moved, path), ==, 0);
+    assert_no_temp_files (dir);
+    cleanup_db_data (db, dir, path);
+}
+
+static void
+test_password_rotation_publish_failures (void)
+{
+    gchar *dir, *path;
+    GError *err = NULL;
+    DatabaseData *db = make_db_data (&dir, &path);
+    update_db (db, &err);
+    g_assert_no_error (err);
+    g_autofree gchar *backup = g_strconcat (path, ".bak", NULL);
+    g_autofree gchar *moved = g_strconcat (path, ".moved", NULL);
+    g_assert_cmpint (g_mkdir (backup, 0700), ==, 0);
+    g_assert_false (db_change_password (db, "changed", &err));
+    g_assert_nonnull (strstr (err->message, "not changed"));
+    g_clear_error (&err);
+    g_assert_cmpstr (db->key, ==, "old-password");
+    g_assert_cmpint (g_rmdir (backup), ==, 0);
+
+    db_test_set_before_publish (move_live_during_backup, path);
+    g_assert_false (db_change_password (db, "changed", &err));
+    db_test_set_before_publish (NULL, NULL);
+    g_assert_nonnull (strstr (err->message, ".bak file uses the requested new credentials"));
+    g_clear_error (&err);
+    g_assert_false (g_file_test (path, G_FILE_TEST_EXISTS));
+    g_assert_cmpstr (db->key, ==, "old-password");
+
+    DatabaseData *reader = database_data_new (backup, DEFAULT_MEMLOCK_VALUE);
+    reader->key = secure_strdup ("changed");
+    load_db (reader, &err);
+    g_assert_no_error (err);
+    g_assert_true (json_equal (db->in_memory_json_data, reader->in_memory_json_data));
+    database_data_free (reader);
+    g_assert_cmpint (g_rename (moved, path), ==, 0);
+    load_db (db, &err);
+    g_assert_no_error (err);
+    assert_no_temp_files (dir);
+    cleanup_db_data (db, dir, path);
 }
 
 /* Remove the <data home>/otpclient/locks tree, then the data home itself. */
@@ -859,9 +1077,14 @@ main (int argc, char **argv)
     g_test_add_func ("/db-transaction/password-change-failure", test_password_change_failure_restores_key);
     g_test_add_func ("/db-transaction/kdf-failure", test_kdf_failure_restores_params);
     g_test_add_func ("/db-transaction/stale-snapshot", test_stale_snapshot_rejected);
+    g_test_add_func ("/db-transaction/backup-copy-preservation", test_backup_copy_preserves_files);
+    g_test_add_func ("/db-transaction/moved-during-backup", test_database_moved_while_copying_backup);
+    g_test_add_func ("/db-transaction/credential-backup-failures", test_password_rotation_publish_failures);
+    g_test_add_func ("/db-transaction/moved", test_moved_database_rejects_writes);
+    g_test_add_func ("/db-transaction/snapshot-failure", test_snapshot_failure_restores_without_allocation);
     g_test_add_func ("/db-transaction/lock-unsupported-fallback", test_lock_unsupported_uses_fallback);
     g_test_add_func ("/db-transaction/lock-unsupported-everywhere", test_lock_unsupported_everywhere_warns_once);
-    g_test_add_func ("/db-transaction/migration-decrypt-failure", test_migration_decrypt_failure_no_double_free);
+    g_test_add_func ("/db-transaction/legacy-read-only", test_legacy_read_does_not_migrate);
     g_test_add_func ("/db-transaction/lock-open-failure-fallback", test_lock_open_failure_uses_fallback);
     g_test_add_func ("/db-transaction/lock-open-failure-everywhere", test_lock_open_failure_everywhere_warns_once);
     g_test_add_func ("/db-transaction/quarantine-append-failure", test_quarantine_append_failure_aborts_save);
@@ -874,7 +1097,8 @@ main (int argc, char **argv)
     g_test_add_data_func ("/db-transaction/create/link", GINT_TO_POINTER (DB_TEST_PUBLISH_LINK), test_db_create);
     g_test_add_data_func ("/db-transaction/create/exclusive-create", GINT_TO_POINTER (DB_TEST_PUBLISH_EXCLUSIVE_CREATE), test_db_create);
     g_test_add_func ("/db-transaction/create/existing", test_db_create_existing);
-    g_test_add_func ("/db-transaction/create/update-db-still-replaces", test_update_db_still_replaces);
+    g_test_add_func ("/db-transaction/create/import", test_create_from_import);
+    g_test_add_func ("/db-transaction/create/first-update-exclusive", test_first_update_is_exclusive);
 
     int ret = g_test_run ();
     cleanup_data_home (data_home);

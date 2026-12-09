@@ -93,8 +93,8 @@ export_authpro (const gchar *export_path,
 
     GError *err = NULL;
     json_t *root = NULL;
-    GFile *out_gfile = NULL;
-    GFileOutputStream *out_stream = NULL;
+    g_autofree gchar *temp_path = NULL;
+    int fd = -1;
     gchar *json_data = NULL;
     guchar *salt = NULL, *iv = NULL;
     guchar *derived_key = NULL;
@@ -208,14 +208,9 @@ export_authpro (const gchar *export_path,
     }
     gsize json_data_size = strlen (json_data);
 
-    out_gfile = g_file_new_for_path (export_path);
-    out_stream = g_file_replace (out_gfile, NULL, FALSE, G_FILE_CREATE_REPLACE_DESTINATION | G_FILE_CREATE_PRIVATE, NULL, &err);
-    if (out_stream == NULL) {
-        // C1: g_file_replace already populated err on failure; nothing to add.
-        // Previously the code blindly used out_stream in the password branch
-        // and crashed on disk-full / R-O / no-perms.
+    fd = open_staged_file (export_path, &temp_path, &err);
+    if (fd < 0)
         goto end;
-    }
 
     if (password != NULL) {
         // encrypt the content and write the encrypted file to disk
@@ -248,22 +243,24 @@ export_authpro (const gchar *export_path,
             goto end;
         }
         guchar tag[AUTHPRO_SALT_TAG];
-        gcry_cipher_gettag (hd, tag, AUTHPRO_SALT_TAG);
+        if (gcry_cipher_gettag (hd, tag, AUTHPRO_SALT_TAG) != 0) {
+            g_set_error_literal (&err, generic_error_gquark (), GENERIC_ERRCODE,
+                                 "Could not authenticate the encrypted export.");
+            goto end;
+        }
 
-        if (!output_stream_write_all_exact (G_OUTPUT_STREAM(out_stream), header, 16, &err) ||
-            !output_stream_write_all_exact (G_OUTPUT_STREAM(out_stream), salt, AUTHPRO_SALT_TAG, &err) ||
-            !output_stream_write_all_exact (G_OUTPUT_STREAM(out_stream), iv, AUTHPRO_IV, &err) ||
-            !output_stream_write_all_exact (G_OUTPUT_STREAM(out_stream), enc_buf, json_data_size, &err) ||
-            !output_stream_write_all_exact (G_OUTPUT_STREAM(out_stream), tag, AUTHPRO_SALT_TAG, &err)) {
-            // err is already populated by g_output_stream_write; don't re-set.
+        if (!write_all_fd (fd, header, 16, &err) ||
+            !write_all_fd (fd, salt, AUTHPRO_SALT_TAG, &err) ||
+            !write_all_fd (fd, iv, AUTHPRO_IV, &err) ||
+            !write_all_fd (fd, enc_buf, json_data_size, &err) ||
+            !write_all_fd (fd, tag, AUTHPRO_SALT_TAG, &err)) {
             explicit_bzero (tag, AUTHPRO_SALT_TAG);
             goto end;
         }
         explicit_bzero (tag, AUTHPRO_SALT_TAG);
     } else {
         // write the plain json to disk
-        if (!output_stream_write_all_exact (G_OUTPUT_STREAM(out_stream), json_data, json_data_size, &err)) {
-            // err is set by g_output_stream_write.
+        if (!write_all_fd (fd, json_data, json_data_size, &err)) {
             goto end;
         }
     }
@@ -279,9 +276,7 @@ end:
     g_free (salt);
     if (json_data != NULL) gcry_free (json_data);
     if (root != NULL) json_decref (root);
-    output_stream_close_checked (G_OUTPUT_STREAM (out_stream), &err);
-    if (out_stream != NULL) g_object_unref (out_stream);
-    if (out_gfile != NULL) g_object_unref (out_gfile);
+    finish_staged_file (fd, temp_path, export_path, &err);
 
     gchar *ret = (err != NULL ? g_strdup (err->message) : NULL);
     g_clear_error (&err);

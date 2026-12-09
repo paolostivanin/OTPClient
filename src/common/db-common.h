@@ -54,6 +54,11 @@ typedef struct db_header_data_v2_t {
 } DbHeaderData_v2;
 
 
+typedef struct {
+    guint8 derived_key[ARGON2ID_KEYLEN];
+    guint8 pwd_hash[32];
+} DbKdfCacheKey;
+
 typedef struct db_data_t {
     gint ref_count;
 
@@ -82,25 +87,12 @@ typedef struct db_data_t {
     gint32 argon2id_memcost;
     gint32 argon2id_parallelism;
 
-    // Set TRUE when decrypt_db succeeded only with the legacy g_utf8_strlen
-    // password byte length. The next encrypt_db will silently re-encrypt with
-    // the corrected strlen length, migrating the file in place.
-    gboolean needs_legacy_kdf_migration;
-
-    // Cached Argon2id-derived key + the salt and password-hash that produced
-    // it. The KDF costs ~150 ms per call, so reusing the derived key across
-    // saves makes edits feel instantaneous. Reusing the salt within one
-    // database is safe: the per-save random IV provides AES-GCM nonce
-    // uniqueness, and the salt's job (defeating rainbow tables) is unaffected
-    // by reuse against the same password. cached_pwd_hash is SHA-256 of the
-    // password bytes and is checked alongside the salt on lookup so a cache
-    // entry from one password never gets returned to a different one. Cache
-    // must be invalidated on password change via db_invalidate_kdf_cache().
-    guchar *cached_derived_key;     // gcry secure memory; ARGON2ID_KEYLEN bytes
+    /* The derived key and password comparison digest share a locked allocation. */
+    DbKdfCacheKey *cached_key;
     guint8 cached_salt[KDF_SALT_SIZE];
-    guint8 cached_pwd_hash[32];     // SHA-256(db_data->key) when cache populated
     gboolean has_cached_key;
 
+    gsize loaded_file_size;
     guint8 loaded_file_digest[32];
     gboolean has_loaded_file_digest;
 } DatabaseData;
@@ -171,12 +163,19 @@ void    load_db            (DatabaseData   *db_data,
 void    update_db          (DatabaseData  *db_data,
                             GError       **err);
 
+/* Call before mutating live JSON in place, before borrowing a child pointer.
+ * After rollback the live tree may share the immutable committed snapshot. */
+gboolean db_prepare_direct_edit (DatabaseData *db_data, GError **err);
+
 /* Writes db_data, which must not hold loaded data, as a new database at
- * db_path. Unlike update_db it never replaces a file: if anything exists at
+ * db_path. It never replaces a file: if anything exists at
  * db_path, now or by the time the write is published, it fails with
  * G_FILE_ERROR_EXIST and leaves that file alone. */
 gboolean db_create         (DatabaseData  *db_data,
                             GError       **err);
+
+gboolean db_create_from_otps (DatabaseData *db_data, GSList *otps,
+                              OtpImportReport *report, GError **err);
 
 gboolean db_transaction    (DatabaseData  *db_data,
                             DbMutationFunc mutation,
@@ -234,9 +233,7 @@ void    db_test_set_fail_atomic_write (gboolean fail);
  * hit OOM: the save must abort with an error instead of silently dropping the
  * token from the serialized database. */
 void    db_test_set_fail_quarantine_append (gboolean fail);
-/* Force the post-commit digest baseline installation to fail, exercising the
- * explicit no-baseline fallback: the save must still succeed and the next one
- * must not be blocked by a stale "Database changed on disk" guard. */
+/* Fail creation of the digest before publishing the new database. */
 void    db_test_set_fail_committed_digest  (gboolean fail);
 void    db_test_set_lock_mode         (DbTestLockMode mode);
 
@@ -260,14 +257,9 @@ typedef void (*DbTestBeforePublishFunc) (const gchar *path,
 void    db_test_set_before_publish    (DbTestBeforePublishFunc func,
                                        gpointer                user_data);
 
-/* Let `n_successes` decrypts through and fail every one after that, or -1 to
- * stop injecting. Counted rather than a flag because load_db decrypts twice on
- * the migration path and only the second failure is interesting. Combined with
- * db_test_set_force_migration these reach the one path where a failed decrypt
- * used to leave in_memory_json_data pointing at freed memory for
- * database_data_purge_secrets to decref a second time. */
+/* Fail decrypt after the specified number of successful reads; -1 disables. */
 void    db_test_fail_decrypt_after    (gint n_successes);
-void    db_test_set_force_migration   (gboolean force);
+void    db_test_set_fail_snapshot    (gboolean fail);
 #endif
 
 G_END_DECLS

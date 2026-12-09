@@ -346,15 +346,16 @@ export_aegis (const gchar   *export_path,
     json_t *aegis_header_obj = NULL;
     json_t *aegis_db_obj = NULL;
     json_t *array = NULL;
-    GFile *out_gfile = NULL;
-    GFileOutputStream *out_stream = NULL;
+    g_autofree gchar *temp_path = NULL;
+    int fd = -1;
     guchar *salt = NULL, *key_nonce = NULL, *key_tag = NULL;
     guchar *db_nonce = NULL, *db_tag = NULL;
-    guchar *derived_master_key = NULL, *enc_master_key = NULL;
+    guchar *wrapping_key = NULL, *vault_key = NULL, *enc_master_key = NULL;
     guchar *enc_db = NULL;
     gchar *dumped_db = NULL;
     gchar *b64enc_db = NULL;
     gchar *jbuf = NULL;
+    gsize jbuf_size = 0;
     gcry_cipher_hd_t hd = NULL;
 
     gsize db_size = json_dumpb (json_db_data, NULL, 0, 0);
@@ -397,15 +398,16 @@ export_aegis (const gchar   *export_path,
         key_nonce = g_malloc0 (AEGIS_NONCE_SIZE);
         gcry_create_nonce (key_nonce, AEGIS_NONCE_SIZE);
 
-        derived_master_key = gcry_calloc_secure (AEGIS_KEY_SIZE, 1);
-        if (derived_master_key == NULL) {
+        wrapping_key = gcry_calloc_secure (AEGIS_KEY_SIZE, 1);
+        vault_key = gcry_random_bytes_secure (AEGIS_KEY_SIZE, GCRY_STRONG_RANDOM);
+        if (wrapping_key == NULL || vault_key == NULL) {
             json_decref (slots_arr);
             g_set_error (&err, secmem_alloc_error_gquark (), SECMEM_ALLOC_ERRCODE,
-                         "Couldn't allocate secure memory for the derived master key.");
+                         "Couldn't allocate secure memory for Aegis encryption keys.");
             goto cleanup_and_exit;
         }
         // gcry_kdf_derive expects the password length in BYTES, not Unicode characters.
-        gpg_error_t gpg_err = gcry_kdf_derive (password, strlen (password), GCRY_KDF_SCRYPT, 32768, salt, AEGIS_SALT_SIZE,  1, AEGIS_KEY_SIZE, derived_master_key);
+        gpg_error_t gpg_err = gcry_kdf_derive (password, strlen (password), GCRY_KDF_SCRYPT, 32768, salt, AEGIS_SALT_SIZE,  1, AEGIS_KEY_SIZE, wrapping_key);
         if (gpg_err) {
             json_decref (slots_arr);
             g_set_error (&err, key_deriv_gquark (), KEY_DERIVATION_ERRCODE,
@@ -414,7 +416,7 @@ export_aegis (const gchar   *export_path,
             goto cleanup_and_exit;
         }
 
-        hd = open_cipher_and_set_data (derived_master_key, key_nonce, AEGIS_NONCE_SIZE);
+        hd = open_cipher_and_set_data (wrapping_key, key_nonce, AEGIS_NONCE_SIZE);
         if (hd == NULL) {
             json_decref (slots_arr);
             g_set_error (&err, generic_error_gquark (), GENERIC_ERRCODE,
@@ -431,7 +433,7 @@ export_aegis (const gchar   *export_path,
                          "Couldn't allocate secure memory for the encrypted master key.");
             goto cleanup_and_exit;
         }
-        if (gcry_cipher_encrypt (hd, enc_master_key, AEGIS_KEY_SIZE, derived_master_key, AEGIS_KEY_SIZE)) {
+        if (gcry_cipher_encrypt (hd, enc_master_key, AEGIS_KEY_SIZE, vault_key, AEGIS_KEY_SIZE)) {
             json_decref (slots_arr);
             gcry_cipher_close (hd);
             hd = NULL;
@@ -440,7 +442,12 @@ export_aegis (const gchar   *export_path,
         }
 
         key_tag = g_malloc0 (AEGIS_TAG_SIZE);
-        gcry_cipher_gettag (hd, key_tag, AEGIS_TAG_SIZE);
+        if (gcry_cipher_gettag (hd, key_tag, AEGIS_TAG_SIZE) != 0) {
+            json_decref (slots_arr);
+            g_set_error_literal (&err, generic_error_gquark (), GENERIC_ERRCODE,
+                                 "Could not authenticate the wrapped Aegis vault key.");
+            goto cleanup_and_exit;
+        }
         gchar *hex_tmp = bytes_to_hexstr (enc_master_key, AEGIS_KEY_SIZE);
         json_object_set_new (slot_1, "key", json_string (hex_tmp));
         g_free (hex_tmp);
@@ -539,7 +546,7 @@ export_aegis (const gchar   *export_path,
     }
 
     if (password != NULL) {
-        hd = open_cipher_and_set_data (derived_master_key, db_nonce, AEGIS_NONCE_SIZE);
+        hd = open_cipher_and_set_data (vault_key, db_nonce, AEGIS_NONCE_SIZE);
         if (hd == NULL) {
             g_set_error (&err, generic_error_gquark (), GENERIC_ERRCODE,
                          "Couldn't open cipher for database encryption.");
@@ -572,7 +579,11 @@ export_aegis (const gchar   *export_path,
             g_set_error (&err, generic_error_gquark (), GENERIC_ERRCODE, "Error while encrypting the database.");
             goto cleanup_and_exit;
         }
-        gcry_cipher_gettag (hd, db_tag, AEGIS_TAG_SIZE);
+        if (gcry_cipher_gettag (hd, db_tag, AEGIS_TAG_SIZE) != 0) {
+            g_set_error_literal (&err, generic_error_gquark (), GENERIC_ERRCODE,
+                                 "Could not authenticate the encrypted Aegis vault.");
+            goto cleanup_and_exit;
+        }
         // root owns aegis_header_obj at this point; reach in via root.
         json_t *db_params = json_object_get (json_object_get (root, "header"), "params");
         gchar *tag_hex = bytes_to_hexstr (db_tag, AEGIS_TAG_SIZE);
@@ -588,14 +599,11 @@ export_aegis (const gchar   *export_path,
         aegis_db_obj = NULL;  // ownership transferred
     }
 
-    out_gfile = g_file_new_for_path (export_path);
-    out_stream = g_file_replace (out_gfile, NULL, FALSE, G_FILE_CREATE_REPLACE_DESTINATION | G_FILE_CREATE_PRIVATE, NULL, &err);
-    if (out_stream == NULL) {
-        // err is set by g_file_replace; nothing to add.
+    fd = open_staged_file (export_path, &temp_path, &err);
+    if (fd < 0)
         goto cleanup_and_exit;
-    }
 
-    gsize jbuf_size = json_dumpb (root, NULL, 0, JSON_COMPACT);
+    jbuf_size = json_dumpb (root, NULL, 0, JSON_COMPACT);
     if (jbuf_size == 0) {
         g_set_error (&err, generic_error_gquark (), GENERIC_ERRCODE,
                      "Couldn't determine serialized root size.");
@@ -606,13 +614,15 @@ export_aegis (const gchar   *export_path,
         g_set_error (&err, generic_error_gquark (), GENERIC_ERRCODE, "couldn't dump json data to buffer");
         goto cleanup_and_exit;
     }
-    if (!output_stream_write_all_exact (G_OUTPUT_STREAM(out_stream), jbuf, jbuf_size, &err)) {
-        // err is set by g_output_stream_write.
+    if (!write_all_fd (fd, jbuf, jbuf_size, &err)) {
         goto cleanup_and_exit;
     }
 
 cleanup_and_exit:
-    g_free (jbuf);
+    if (jbuf != NULL) {
+        explicit_bzero (jbuf, jbuf_size);
+        g_free (jbuf);
+    }
     g_free (b64enc_db);
     g_free (enc_db);
     if (dumped_db != NULL) {
@@ -620,10 +630,11 @@ cleanup_and_exit:
         gcry_free (dumped_db);
     }
     if (hd != NULL) gcry_cipher_close (hd);
-    if (derived_master_key != NULL) {
-        explicit_bzero (derived_master_key, AEGIS_KEY_SIZE);
-        gcry_free (derived_master_key);
+    if (wrapping_key != NULL) {
+        explicit_bzero (wrapping_key, AEGIS_KEY_SIZE);
+        gcry_free (wrapping_key);
     }
+    gcry_free (vault_key);
     if (enc_master_key != NULL) gcry_free (enc_master_key);
     g_free (key_nonce);
     g_free (key_tag);
@@ -633,9 +644,7 @@ cleanup_and_exit:
     if (aegis_db_obj != NULL) json_decref (aegis_db_obj);  // only when not transferred
     if (aegis_header_obj != NULL) json_decref (aegis_header_obj);
     if (root != NULL) json_decref (root);
-    output_stream_close_checked (G_OUTPUT_STREAM (out_stream), &err);
-    if (out_stream != NULL) g_object_unref (out_stream);
-    if (out_gfile != NULL) g_object_unref (out_gfile);
+    finish_staged_file (fd, temp_path, export_path, &err);
 
     gchar *ret = (err != NULL ? g_strdup (err->message) : NULL);
     g_clear_error (&err);
@@ -659,6 +668,17 @@ parse_aegis_json_data (const gchar *data,
         g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE, "Malformed Aegis backup: missing 'entries' array.");
         json_decref (root);
         return NULL;
+    }
+
+    /* The strings in this lookup belong to the decoded vault. */
+    g_autoptr (GHashTable) group_names = g_hash_table_new (g_str_hash, g_str_equal);
+    gsize index;
+    json_t *group;
+    json_array_foreach (json_object_get (root, "groups"), index, group) {
+        const gchar *id = json_string_value (json_object_get (group, "uuid"));
+        const gchar *name = json_string_value (json_object_get (group, "name"));
+        if (id != NULL && name != NULL && name[0] != '\0')
+            g_hash_table_insert (group_names, (gpointer) id, (gpointer) name);
     }
 
     GSList *otps = NULL;
@@ -728,8 +748,24 @@ parse_aegis_json_data (const gchar *data,
                 ? validation_error->message : _("Missing or unsupported token type/algorithm."));
         g_clear_error (&validation_error);
         if (!skip) {
-            const gchar *group_val = json_string_value (json_object_get (obj, "group"));
-            otp->group = (group_val != NULL) ? g_strdup (group_val) : NULL;
+            json_t *memberships = json_object_get (obj, "groups");
+            if (json_is_array (memberships)) {
+                gboolean lost_membership = FALSE;
+                json_t *member;
+                json_array_foreach (memberships, index, member) {
+                    const gchar *id = json_string_value (member);
+                    const gchar *name = id ? g_hash_table_lookup (group_names, id) : NULL;
+                    if (name != NULL && otp->group == NULL)
+                        otp->group = g_strdup (name);
+                    else
+                        lost_membership = TRUE;
+                }
+                if (lost_membership)
+                    otp_import_diagnostics_note (diagnostics, i,
+                        _("Some Aegis group memberships could not be retained. OTPClient supports one group per token."));
+            } else {
+                otp->group = g_strdup (json_string_value (json_object_get (obj, "group")));
+            }
             otps = g_slist_prepend (otps, otp);
         } else {
             gcry_free (otp->secret);
@@ -771,7 +807,7 @@ is_file_otpauth_txt (const gchar  *file_path,
                                  &bytes_read, NULL, err) &&
         bytes_read == expected_string_len) {
         buffer[expected_string_len] = '\0';
-        result = (g_strcmp0 (buffer, expected_string) == 0);
+        result = (g_ascii_strcasecmp (buffer, expected_string) == 0);
     }
     g_object_unref (input_stream);
     g_object_unref (file);

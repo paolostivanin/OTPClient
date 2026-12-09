@@ -1,6 +1,8 @@
 #include <glib.h>
 #include <glib/gstdio.h>
+#include <string.h>
 #include "common.h"
+#include "import-export.h"
 #include "get-providers-data.h"
 #include "gquarks.h"
 
@@ -28,6 +30,31 @@ cleanup_tmp_json (gchar *dir,
 {
     g_unlink (path);
     g_rmdir (dir);
+    g_free (path);
+    g_free (dir);
+}
+
+static void
+test_failed_export_preserves_destination (void)
+{
+    gchar *dir = NULL;
+    const gchar *original = "previous export";
+    gchar *path = write_tmp_json ("old.txt", original, &dir);
+    json_t *tokens = json_array ();
+    json_array_append_new (tokens, build_json_obj ("TOTP", "alice", "A", "JBSWY3DPEHPK3PXP",
+                                                   6, "SHA1", 30, 0, NULL));
+    json_array_append_new (tokens, json_object ());
+
+    g_autofree gchar *message = export_freeotpplus (path, tokens);
+    g_assert_nonnull (message);
+    g_autofree gchar *after = NULL;
+    gsize length = 0;
+    g_assert_true (g_file_get_contents (path, &after, &length, NULL));
+    g_assert_cmpuint (length, ==, strlen (original));
+    g_assert_cmpstr (after, ==, original);
+    json_decref (tokens);
+    g_assert_cmpint (g_unlink (path), ==, 0);
+    g_assert_cmpint (g_rmdir (dir), ==, 0);
     g_free (path);
     g_free (dir);
 }
@@ -284,6 +311,7 @@ main (int argc, char **argv)
     gchar *init_err = init_libs (DEFAULT_MEMLOCK_VALUE);
     g_assert_null (init_err);
 
+    g_test_add_func ("/export/failure-preserves-destination", test_failed_export_preserves_destination);
     g_test_add_func ("/malformed-importers/authpro/missing-authenticators",
                      test_authpro_missing_authenticators);
     g_test_add_func ("/malformed-importers/authpro/bad-algorithm-enum",

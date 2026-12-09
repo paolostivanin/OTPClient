@@ -155,6 +155,8 @@ on_unlock_password (const gchar  *current_password,
 void
 lock_app_enter_locked_state (OTPClientApplication *app)
 {
+    if (otpclient_application_get_db_data (app) == NULL)
+        return;
     if (otpclient_application_get_app_locked (app)) {
         if (otpclient_application_is_unlocking (app))
             otpclient_application_purge_secrets (app);
@@ -185,7 +187,7 @@ lock_app_lock (OTPClientApplication *app)
     /* enter_locked_state is a no-op when already locked; only pop a fresh
      * unlock dialog when this call actually transitioned into the locked
      * state. */
-    if (!was_locked)
+    if (!was_locked && otpclient_application_get_app_locked (app))
         present_unlock_dialog_with_error (app, NULL);
 }
 

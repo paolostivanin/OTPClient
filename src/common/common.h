@@ -102,21 +102,15 @@ GKeyFile         *get_kf_ptr                     (void);
 gboolean          is_secmem_available            (gsize               required_size,
                                                   GError            **err);
 
-gboolean          output_stream_write_all_exact   (GOutputStream      *stream,
-                                                   const void         *buffer,
-                                                   gsize               count,
-                                                   GError            **err);
+gboolean          write_all_fd (int fd, const void *buf, gsize len, GError **err);
+gboolean          fsync_parent_dir (const gchar *path);
+gboolean          paths_refer_to_same_file (const gchar *first, const gchar *second);
 
-/* Close an export stream and fold the outcome into *err.
- *
- * Exports are written with G_FILE_CREATE_REPLACE_DESTINATION, which writes a
- * temporary file and renames it onto the destination inside close(). So close()
- * is where a full, read-only or over-quota filesystem finally reports itself.
- * Leaving the close to the unref means dispose does it and throws the answer
- * away, and the caller tells the user the backup succeeded over a file that was
- * never written. A NULL stream is a no-op, so this can sit in a cleanup block. */
-void              output_stream_close_checked    (GOutputStream      *stream,
-                                                  GError            **err);
+/* A successful open returns an fd and an owned sibling path. Pass the fd and
+ * the first error (if any) to finish to publish or discard the staged file. */
+int               open_staged_file (const gchar *destination, gchar **temp_path, GError **err);
+void              finish_staged_file (int fd, const gchar *temp_path, const gchar *destination,
+                                      GError **err);
 
 /* Open a path with O_NOFOLLOW, fstat to confirm it's a regular file (not a
  * symlink, directory, or special file), and return the open fd. Caller is

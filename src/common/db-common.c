@@ -24,6 +24,12 @@
 #endif
 
 
+typedef enum {
+    DB_WRITE_UPDATE,
+    DB_WRITE_CREATE,
+    DB_WRITE_CREDENTIALS
+} DbWriteMode;
+
 typedef struct {
     int fd;
     gchar *path;
@@ -39,7 +45,7 @@ static gboolean test_fail_atomic_write = FALSE;
 static gboolean test_fail_quarantine_append = FALSE;
 static gboolean test_fail_committed_digest = FALSE;
 static gint     test_decrypts_before_failure = -1;
-static gboolean test_force_migration = FALSE;
+static gboolean test_fail_snapshot = FALSE;
 static DbTestLockMode test_lock_mode = DB_TEST_LOCK_SUPPORTED;
 static DbTestPublishMode test_publish_mode = DB_TEST_PUBLISH_NATIVE;
 static DbTestBeforePublishFunc test_before_publish = NULL;
@@ -76,9 +82,9 @@ db_test_fail_decrypt_after (gint n_successes)
 }
 
 void
-db_test_set_force_migration (gboolean force)
+db_test_set_fail_snapshot (gboolean fail)
 {
-    test_force_migration = force;
+    test_fail_snapshot = fail;
 }
 
 void
@@ -105,9 +111,6 @@ db_test_set_lock_mode (DbTestLockMode mode)
     warned_no_lock = FALSE;
 }
 #endif
-
-static gint32    get_db_version     (const gchar      *db_path,
-                                     GError          **err);
 
 static gboolean  lock_db            (const gchar      *db_path,
                                      DbLock           *lock,
@@ -146,17 +149,10 @@ static gchar    *decrypt_db         (DatabaseData     *db_data,
 
 static gboolean  encrypt_db         (DatabaseData     *db_data,
                                      json_t           *json_data,
-                                     gboolean          create_only,
-                                     GError          **err);
-
-static gboolean  backup_db          (const gchar      *path,
+                                     DbWriteMode       mode,
                                      GError          **err);
 
 static void      backup_previous_generation (const gchar *path);
-
-static void      cleanup_db_gfile   (GFile            *file,
-                                     gpointer          stream,
-                                     GError           *err);
 
 static void      free_db_resources  (gcry_cipher_hd_t  hd,
                                      guchar           *derived_key,
@@ -165,37 +161,20 @@ static void      free_db_resources  (gcry_cipher_hd_t  hd,
                                      DbHeaderData_v1  *header_data_v1,
                                      DbHeaderData_v2  *header_data_v2);
 
-static gboolean  compute_file_digest (const gchar      *path,
-                                      guint8            digest[32],
-                                      GError          **err);
-
-static void      install_committed_file_digest (DatabaseData *db_data,
-                                                const guint8 *header, gsize header_len,
-                                                const guint8 *enc_buf, gsize enc_len,
-                                                const guint8 *tag,    gsize tag_len);
-
 static gboolean  loaded_file_digest_matches (DatabaseData *db_data,
                                              GError      **err);
 
-static void      refresh_committed_snapshot (DatabaseData *db_data);
+static json_t   *stage_snapshot (json_t *candidate, GError **err);
 
 static void      restore_live_from_committed (DatabaseData *db_data);
-
-static gboolean  partition_valid_tokens (DatabaseData     *db_data,
-                                         GError          **err);
-
 
 void
 db_invalidate_kdf_cache (DatabaseData *db_data)
 {
     if (db_data == NULL)
         return;
-    if (db_data->cached_derived_key != NULL) {
-        gcry_free (db_data->cached_derived_key);
-        db_data->cached_derived_key = NULL;
-    }
+    g_clear_pointer (&db_data->cached_key, gcry_free);
     explicit_bzero (db_data->cached_salt, KDF_SALT_SIZE);
-    explicit_bzero (db_data->cached_pwd_hash, sizeof (db_data->cached_pwd_hash));
     db_data->has_cached_key = FALSE;
 }
 
@@ -229,7 +208,6 @@ database_data_purge_secrets (DatabaseData *db_data)
     explicit_bzero (db_data->loaded_file_digest,
                     sizeof (db_data->loaded_file_digest));
     db_data->has_loaded_file_digest = FALSE;
-    db_data->needs_legacy_kdf_migration = FALSE;
 }
 
 
@@ -251,47 +229,6 @@ write_be32 (guint8 *p,
     p[1] = (guint8) ((v >> 16) & 0xff);
     p[2] = (guint8) ((v >> 8) & 0xff);
     p[3] = (guint8) (v & 0xff);
-}
-
-
-static gboolean
-write_all_fd (int           fd,
-              const void   *buf,
-              gsize         len,
-              GError      **err)
-{
-    const guint8 *p = buf;
-    gsize written = 0;
-    while (written < len) {
-        ssize_t n = write (fd, p + written, len - written);
-        if (n < 0) {
-            if (errno == EINTR)
-                continue;
-            g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
-                         "Failed to write database file: %s", g_strerror (errno));
-            return FALSE;
-        }
-        if (n == 0) {
-            g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
-                         "Short write while writing database file.");
-            return FALSE;
-        }
-        written += (gsize) n;
-    }
-    return TRUE;
-}
-
-
-static gboolean
-fsync_parent_dir (const gchar *path)
-{
-    g_autofree gchar *dir = g_path_get_dirname (path);
-    int dir_fd = g_open (dir, O_RDONLY | O_CLOEXEC, 0);
-    if (dir_fd < 0)
-        return FALSE;
-    gboolean ok = (fsync (dir_fd) == 0);
-    close (dir_fd);
-    return ok;
 }
 
 
@@ -372,7 +309,8 @@ atomic_write_database (const gchar  *path,
                        const guint8 *enc_buf,
                        gsize         enc_len,
                        const guint8  tag[TAG_SIZE],
-                       gboolean      create_only,
+                       DbWriteMode   mode,
+                       DatabaseData *expected,
                        GError      **err)
 {
 #ifdef OTPCLIENT_TESTING
@@ -411,10 +349,42 @@ atomic_write_database (const gchar  *path,
         test_before_publish (path, test_before_publish_data);
 #endif
 
-    if (!create_only) {
+    if (mode != DB_WRITE_CREATE) {
+        if (expected != NULL && !loaded_file_digest_matches (expected, err)) {
+            g_unlink (tmpl);
+            return FALSE;
+        }
+        /* Rotate the managed backup first. The live file has already been
+         * staged, so a failed backup does not change the live credentials.
+         * Conversely, a successful live rename cannot leave an old-password
+         * backup beside the database. */
+        if (mode == DB_WRITE_CREDENTIALS) {
+            g_autofree gchar *backup_path = g_strconcat (path, ".bak", NULL);
+            if (!atomic_write_database (backup_path, header, header_len,
+                                        enc_buf, enc_len, tag, DB_WRITE_UPDATE, NULL, err)) {
+                g_prefix_error (err, "The database credentials were not changed. Could not secure the managed backup: ");
+                g_unlink (tmpl);
+                return FALSE;
+            }
+        } else if (expected != NULL) {
+            backup_previous_generation (path);
+        }
+        if (expected != NULL && !loaded_file_digest_matches (expected, err)) {
+            if (mode == DB_WRITE_CREDENTIALS)
+                g_prefix_error (err, "Live credentials were not changed. Its .bak file uses the requested new credentials. ");
+            g_unlink (tmpl);
+            return FALSE;
+        }
         if (g_rename (tmpl, path) != 0) {
-            g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
-                         "Failed to replace database file: %s", g_strerror (errno));
+            int saved_errno = errno;
+            if (mode == DB_WRITE_CREDENTIALS)
+                g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
+                             "The live database still uses its previous credentials. "
+                             "Its .bak file uses the requested new credentials. Could not publish the live file: %s",
+                             g_strerror (saved_errno));
+            else
+                g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
+                             "Failed to replace database file: %s", g_strerror (saved_errno));
             g_unlink (tmpl);
             return FALSE;
         }
@@ -750,6 +720,9 @@ update_quarantine_entry (DatabaseData *db_data,
         return FALSE;
     }
 
+    if (!db_prepare_direct_edit (db_data, err))
+        return FALSE;
+
     json_t *quarantine_backup = json_copy (db_data->quarantined_tokens);
     if (quarantine_backup == NULL) {
         g_set_error_literal (err, G_IO_ERROR, G_IO_ERROR_NO_SPACE,
@@ -809,292 +782,209 @@ db_repair_quarantined_token (DatabaseData *db_data,
 }
 
 
-/* Load-time policy: never let one bad token brick the whole database. Move every
- * token that fails validation into db_data->quarantined_tokens (preserved and
- * re-merged on save, surfaced in the UI for repair) so the remaining valid
- * tokens open normally. Still fails hard when the root is not a JSON array (the
- * file is structurally corrupt rather than merely holding a bad entry). Rebuilds
- * quarantined_tokens from scratch each call so the migration re-decrypt pass
- * does not double-count. */
-static gboolean
-partition_valid_tokens (DatabaseData  *db_data,
-                        GError       **err)
-{
-    if (!json_is_array (db_data->in_memory_json_data)) {
-        g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
-                     "Database JSON root must be an array.");
-        return FALSE;
-    }
-    if (db_data->quarantined_tokens != NULL)
-        json_decref (db_data->quarantined_tokens);
-    db_data->quarantined_tokens = json_array ();
-    guint set_aside = otp_extract_invalid_tokens (db_data->in_memory_json_data,
-                                                  db_data->quarantined_tokens);
-    if (set_aside > 0)
-        g_info ("Set aside %u token(s) that failed validation; opened the "
-                "database with the remaining valid tokens.", set_aside);
-    return TRUE;
-}
-
-
 void
-load_db (DatabaseData    *db_data,
-         GError         **err)
+load_db (DatabaseData *db_data, GError **err)
 {
     if (!g_file_test (db_data->db_path, G_FILE_TEST_EXISTS)) {
-        g_set_error (err, missing_file_gquark (), MISSING_FILE_ERRCODE, "Missing database file");
-        db_data->in_memory_json_data = NULL;
+        g_set_error_literal (err, missing_file_gquark (), MISSING_FILE_ERRCODE, "Missing database file");
         return;
     }
 
-    db_data->current_db_version = get_db_version (db_data->db_path, err);
-    if (err != NULL && *err != NULL)
-        return;
-    if (db_data->current_db_version > DB_VERSION) {
-        g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
-                     "Unsupported future database version %d.", db_data->current_db_version);
-        return;
-    }
+    /* Decrypt may change the KDF parameters, key cache and digest. Bind them
+     * to the new live data only when validation and snapshot allocation succeed.
+     * This also permits a failed reload without corrupting the current session. */
+    DatabaseData staged = {
+        .db_path = db_data->db_path,
+        .key = db_data->key,
+        .max_file_size_from_memlock = db_data->max_file_size_from_memlock,
+        .cached_key = g_steal_pointer (&db_data->cached_key),
+        .has_cached_key = db_data->has_cached_key
+    };
+    memcpy (staged.cached_salt, db_data->cached_salt, sizeof staged.cached_salt);
+    db_data->has_cached_key = FALSE;
 
-    /* Bail-on-error pattern: decrypt_db / update_db return NULL or set *err on
-     * failure. Previously we used g_return_if_fail (err == NULL || *err == NULL)
-     * here, but that logs a CRITICAL every time the condition is false - i.e.
-     * on every legitimate failure (wrong password, truncated file, etc.) - and
-     * that noise made real bugs harder to spot in the journal. A plain early
-     * return preserves the original control flow without the misuse. */
-    gsize in_memory_json_len = 0;
-    gchar *in_memory_json = decrypt_db (db_data, &in_memory_json_len, err);
-    if (in_memory_json == NULL)
-        return;
-
+    gsize len = 0;
+    gchar *plaintext = decrypt_db (&staged, &len, err);
+    if (plaintext == NULL)
+        goto done;
+    if (len > 0 && plaintext[len - 1] == '\0')
+        len--;
     json_error_t jerr;
-    if (in_memory_json_len > 0 && in_memory_json[in_memory_json_len - 1] == '\0')
-        in_memory_json_len--;
-    db_data->in_memory_json_data = json_loadb (in_memory_json, in_memory_json_len, 0, &jerr);
-    gcry_free (in_memory_json);
-    if (db_data->in_memory_json_data == NULL) {
-        g_set_error (err, memlock_error_gquark(), MEMLOCK_ERRCODE,
-                     "Error while loading json data: %s", jerr.text);
-        return;
+    staged.in_memory_json_data = json_loadb (plaintext, len, 0, &jerr);
+    gcry_free (plaintext);
+    if (staged.in_memory_json_data == NULL) {
+        g_set_error (err, memlock_error_gquark (), MEMLOCK_ERRCODE,
+                     "Error while loading JSON data: %s", jerr.text);
+        goto done;
     }
-    /* Give any anonymous token (neither label nor issuer) a placeholder so a
-     * single such entry does not make the whole database refuse to open
-     * (issue #462). The names live in memory and persist on the next save. */
-    guint repaired = otp_repair_database_root (db_data->in_memory_json_data);
+    if (!json_is_array (staged.in_memory_json_data)) {
+        g_set_error_literal (err, generic_error_gquark (), GENERIC_ERRCODE,
+                             "Database JSON root must be an array.");
+        goto done;
+    }
+    guint repaired = otp_repair_database_root (staged.in_memory_json_data);
     if (repaired > 0)
         g_info ("Assigned placeholder labels to %u anonymous token(s) on load.", repaired);
-    if (!partition_valid_tokens (db_data, err))
-        return;
 
-    gboolean needs_migration = (db_data->current_db_version < DB_VERSION ||
-                                db_data->needs_legacy_kdf_migration);
-#ifdef OTPCLIENT_TESTING
-    /* Reaching this branch for real needs a v2 database on disk, and there is
-     * no v2 writer left to make one with. */
-    needs_migration = needs_migration || test_force_migration;
-#endif
-    if (needs_migration) {
-        update_db (db_data, err);
-        if (err != NULL && *err != NULL)
-            return;
+    staged.quarantined_tokens = json_array ();
+    if (staged.quarantined_tokens == NULL) {
+        g_set_error_literal (err, G_IO_ERROR, G_IO_ERROR_NO_SPACE, "Could not allocate the quarantine list.");
+        goto done;
+    }
+    guint set_aside = otp_extract_invalid_tokens (staged.in_memory_json_data, staged.quarantined_tokens);
+    if (set_aside > 0)
+        g_info ("Set aside %u token(s) that failed validation.", set_aside);
+    if (!otp_validate_database_root (staged.in_memory_json_data, err))
+        goto done;
 
-        if (db_data->in_memory_json_data != NULL) {
-            json_decref (db_data->in_memory_json_data);
-            /* Null it before anything below can fail: every early return from
-             * here lands in database_data_purge_secrets, which decrefs it
-             * again. */
-            db_data->in_memory_json_data = NULL;
+    /* Opening a legacy database is read-only. An actual commit writes v3. */
+    staged.committed_json_data = stage_snapshot (staged.in_memory_json_data, err);
+    if (staged.committed_json_data == NULL)
+        goto done;
+
+    json_decref (db_data->in_memory_json_data);
+    json_decref (db_data->committed_json_data);
+    json_decref (db_data->quarantined_tokens);
+    db_data->in_memory_json_data = g_steal_pointer (&staged.in_memory_json_data);
+    db_data->committed_json_data = g_steal_pointer (&staged.committed_json_data);
+    db_data->quarantined_tokens = g_steal_pointer (&staged.quarantined_tokens);
+    db_data->current_db_version = staged.current_db_version;
+    db_data->argon2id_iter = staged.argon2id_iter;
+    db_data->argon2id_memcost = staged.argon2id_memcost;
+    db_data->argon2id_parallelism = staged.argon2id_parallelism;
+    db_data->cached_key = g_steal_pointer (&staged.cached_key);
+    memcpy (db_data->cached_salt, staged.cached_salt, sizeof staged.cached_salt);
+    db_data->has_cached_key = staged.has_cached_key;
+    memcpy (db_data->loaded_file_digest, staged.loaded_file_digest, sizeof staged.loaded_file_digest);
+    db_data->loaded_file_size = staged.loaded_file_size;
+    db_data->has_loaded_file_digest = TRUE;
+
+done:
+    /* Fresh handles also report the detected format of a database that
+     * could not be decrypted. Preserve an existing live session on failure. */
+    if (!db_data->has_loaded_file_digest)
+        db_data->current_db_version = staged.current_db_version;
+    gcry_free (staged.cached_key);
+    json_decref (staged.in_memory_json_data);
+    json_decref (staged.committed_json_data);
+    json_decref (staged.quarantined_tokens);
+}
+
+
+/* candidate is borrowed. Staging its independent snapshot before publishing
+ * makes installing a successful commit infallible. A failed operation leaves
+ * the old committed snapshot available for an allocation-free rollback. */
+static gboolean
+commit_candidate (DatabaseData *db_data, json_t *candidate, DbWriteMode mode,
+                  gboolean skip_unchanged, GError **err)
+{
+    if (!otp_validate_database_root (candidate, err))
+        return FALSE;
+    DbLock lock = { .fd = -1 };
+    if (!lock_db (db_data->db_path, &lock, err))
+        return FALSE;
+
+    gboolean ok = FALSE;
+    if (db_data->has_loaded_file_digest) {
+        if (!loaded_file_digest_matches (db_data, err))
+            goto done;
+    } else if (db_data->committed_json_data == NULL) {
+        /* Includes a first save through the legacy update_db entry point. */
+        mode = DB_WRITE_CREATE;
+        if (g_file_test (db_data->db_path, G_FILE_TEST_EXISTS)) {
+            set_exists_error (db_data->db_path, err);
+            goto done;
         }
-        in_memory_json = decrypt_db (db_data, &in_memory_json_len, err);
-        if (in_memory_json == NULL)
-            return;
-
-        if (in_memory_json_len > 0 && in_memory_json[in_memory_json_len - 1] == '\0')
-            in_memory_json_len--;
-        db_data->in_memory_json_data = json_loadb (in_memory_json, in_memory_json_len, 0, &jerr);
-        gcry_free (in_memory_json);
-        if (db_data->in_memory_json_data == NULL) {
-            g_set_error (err, memlock_error_gquark(), MEMLOCK_ERRCODE,
-                         "Error while loading json data: %s", jerr.text);
-            return;
-        }
-        otp_repair_database_root (db_data->in_memory_json_data);
-        if (!partition_valid_tokens (db_data, err))
-            return;
+    } else {
+        g_set_error_literal (err, G_IO_ERROR, G_IO_ERROR_FAILED,
+                             "Reopen the database to verify its contents before saving.");
+        goto done;
     }
 
-    refresh_committed_snapshot (db_data);
+    if (skip_unchanged && json_equal (candidate, db_data->in_memory_json_data)) {
+        ok = TRUE;
+        goto done;
+    }
+    json_t *snapshot = stage_snapshot (candidate, err);
+    if (snapshot == NULL)
+        goto done;
 
-    /* decrypt_db records the digest of the exact authenticated bytes. Do not
-     * reopen by path here: that could bind stale-write protection to a
-     * different file than the one whose GCM tag was verified. */
+    ok = encrypt_db (db_data, candidate, mode, err);
+    if (ok) {
+        json_incref (candidate);
+        json_decref (db_data->in_memory_json_data);
+        db_data->in_memory_json_data = candidate;
+        json_decref (db_data->committed_json_data);
+        db_data->committed_json_data = snapshot;
+    } else {
+        json_decref (snapshot);
+    }
+
+done:
+    unlock_db (&lock);
+    return ok;
 }
 
 
 static gboolean
-update_db_full (DatabaseData  *db_data,
-                gboolean       create_only,
-                GError       **err)
+update_db_full (DatabaseData *db_data, json_t *initial_tokens,
+                DbWriteMode mode, GError **err)
 {
-    gboolean first_run = (db_data->in_memory_json_data == NULL);
-    json_t *candidate = first_run ? json_array () : json_deep_copy (db_data->in_memory_json_data);
-    if (candidate == NULL) {
-        g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
-                     "Failed to allocate a database update candidate.");
-        restore_live_from_committed (db_data);
-        return FALSE;
-    }
-
-    if (first_run) {
+    json_t *candidate;
+    if (db_data->in_memory_json_data == NULL) {
         db_data->argon2id_iter = ARGON2ID_DEFAULT_ITER;
         db_data->argon2id_memcost = ARGON2ID_DEFAULT_MC;
         db_data->argon2id_parallelism = ARGON2ID_DEFAULT_PARAL;
+        candidate = initial_tokens != NULL ? json_incref (initial_tokens) : json_array ();
+    } else {
+        candidate = json_incref (db_data->in_memory_json_data);
     }
-
-    if (!otp_validate_database_root (candidate, err)) {
-        json_decref (candidate);
-        restore_live_from_committed (db_data);
+    if (candidate == NULL) {
+        g_set_error_literal (err, G_IO_ERROR, G_IO_ERROR_NO_SPACE, "Could not allocate a database.");
         return FALSE;
     }
-
-    DbLock lock = { .fd = -1, .path = NULL };
-    if (!lock_db (db_data->db_path, &lock, err)) {
-        json_decref (candidate);
+    gboolean ok = commit_candidate (db_data, candidate, mode, FALSE, err);
+    json_decref (candidate);
+    if (!ok)
         restore_live_from_committed (db_data);
-        return FALSE;
-    }
-
-    gboolean exists = g_file_test (db_data->db_path, G_FILE_TEST_EXISTS);
-    if (create_only && exists) {
-        /* Another OTPClient created it while we were waiting for the lock or
-         * the password. The no-replace publish in atomic_write_database
-         * catches writers that never take the lock. */
-        unlock_db (&lock);
-        json_decref (candidate);
-        set_exists_error (db_data->db_path, err);
-        restore_live_from_committed (db_data);
-        return FALSE;
-    }
-    if (exists && db_data->has_loaded_file_digest &&
-        !loaded_file_digest_matches (db_data, err)) {
-        unlock_db (&lock);
-        json_decref (candidate);
-        restore_live_from_committed (db_data);
-        return FALSE;
-    }
-
-    /* Snapshot the previous generation before overwriting it. Best effort: the
-     * write itself is atomic (temp file plus rename), so the .bak guards
-     * against an unwanted change, not against a torn file, and refusing to
-     * save because the copy failed would be the worse outcome of the two. */
-    if (exists)
-        backup_previous_generation (db_data->db_path);
-
-    gboolean committed = encrypt_db (db_data, candidate, create_only, err);
-    unlock_db (&lock);
-
-    if (!committed) {
-        json_decref (candidate);
-        restore_live_from_committed (db_data);
-        return FALSE;
-    }
-
-    if (db_data->in_memory_json_data != NULL)
-        json_decref (db_data->in_memory_json_data);
-    db_data->in_memory_json_data = candidate;
-    db_data->current_db_version = DB_VERSION;
-    db_data->needs_legacy_kdf_migration = FALSE;
-    refresh_committed_snapshot (db_data);
-
-
-    /* The baseline was installed by encrypt_db from the exact committed bytes;
-     * nothing to re-read here. */
-    return TRUE;
+    return ok;
 }
 
 
 void
-update_db (DatabaseData  *db_data,
-           GError       **err)
+update_db (DatabaseData *db_data, GError **err)
 {
     g_return_if_fail (err == NULL || *err == NULL);
-    update_db_full (db_data, FALSE, err);
+    update_db_full (db_data, NULL, DB_WRITE_UPDATE, err);
 }
 
 
 gboolean
-db_create (DatabaseData  *db_data,
-           GError       **err)
+db_create (DatabaseData *db_data, GError **err)
 {
-    g_return_val_if_fail (db_data != NULL, FALSE);
-    g_return_val_if_fail (db_data->in_memory_json_data == NULL, FALSE);
+    g_return_val_if_fail (db_data != NULL && db_data->in_memory_json_data == NULL, FALSE);
     g_return_val_if_fail (err == NULL || *err == NULL, FALSE);
-    return update_db_full (db_data, TRUE, err);
+    return update_db_full (db_data, NULL, DB_WRITE_CREATE, err);
 }
 
 
 gboolean
-db_transaction (DatabaseData   *db_data,
-                DbMutationFunc  mutation,
-                gpointer        user_data,
-                GError        **err)
+db_transaction (DatabaseData *db_data, DbMutationFunc mutation,
+                gpointer user_data, GError **err)
 {
-    g_return_val_if_fail (db_data != NULL, FALSE);
-    g_return_val_if_fail (mutation != NULL, FALSE);
+    g_return_val_if_fail (db_data != NULL && mutation != NULL, FALSE);
     g_return_val_if_fail (err == NULL || *err == NULL, FALSE);
-
-    json_t *candidate = (db_data->in_memory_json_data != NULL)
-        ? json_deep_copy (db_data->in_memory_json_data)
-        : json_array ();
+    json_t *candidate = db_data->in_memory_json_data != NULL
+        ? json_deep_copy (db_data->in_memory_json_data) : json_array ();
     if (candidate == NULL) {
-        g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
-                     "Failed to allocate a database transaction candidate.");
+        g_set_error_literal (err, G_IO_ERROR, G_IO_ERROR_NO_SPACE,
+                             "Could not allocate the database transaction candidate.");
         return FALSE;
     }
-
-    if (!mutation (candidate, user_data, err) ||
-        !otp_validate_database_root (candidate, err)) {
-        json_decref (candidate);
-        return FALSE;
-    }
-
-    DbLock lock = { .fd = -1, .path = NULL };
-    if (!lock_db (db_data->db_path, &lock, err)) {
-        json_decref (candidate);
-        return FALSE;
-    }
-
-    gboolean exists = g_file_test (db_data->db_path, G_FILE_TEST_EXISTS);
-    if (exists && db_data->has_loaded_file_digest &&
-        !loaded_file_digest_matches (db_data, err)) {
-        unlock_db (&lock);
-        json_decref (candidate);
-        return FALSE;
-    }
-    if (json_equal (candidate, db_data->in_memory_json_data)) {
-        unlock_db (&lock);
-        json_decref (candidate);
-        return TRUE;
-    }
-    if (exists)
-        backup_previous_generation (db_data->db_path);
-
-    gboolean committed = encrypt_db (db_data, candidate, FALSE, err);
-    unlock_db (&lock);
-    if (!committed) {
-        json_decref (candidate);
-        return FALSE;
-    }
-
-    if (db_data->in_memory_json_data != NULL)
-        json_decref (db_data->in_memory_json_data);
-    db_data->in_memory_json_data = candidate;
-    db_data->current_db_version = DB_VERSION;
-    db_data->needs_legacy_kdf_migration = FALSE;
-    refresh_committed_snapshot (db_data);
-    /* The baseline was installed by encrypt_db from the exact committed bytes;
-     * nothing to re-read here. */
-    return TRUE;
+    gboolean ok = mutation (candidate, user_data, err) &&
+                  commit_candidate (db_data, candidate, DB_WRITE_UPDATE, TRUE, err);
+    json_decref (candidate);
+    return ok;
 }
 
 
@@ -1184,8 +1074,7 @@ db_change_password (DatabaseData  *db_data,
     db_data->key = new_key;
     db_invalidate_kdf_cache (db_data);
 
-    update_db (db_data, err);
-    if (err != NULL && *err != NULL) {
+    if (!update_db_full (db_data, NULL, DB_WRITE_CREDENTIALS, err)) {
         gcry_free (new_key);
         db_data->key = old_key;
         db_invalidate_kdf_cache (db_data);
@@ -1226,8 +1115,7 @@ db_update_kdf_params (DatabaseData *db_data,
     db_data->argon2id_parallelism = parallelism;
     db_invalidate_kdf_cache (db_data);
 
-    update_db (db_data, err);
-    if (err != NULL && *err != NULL) {
+    if (!update_db_full (db_data, NULL, DB_WRITE_CREDENTIALS, err)) {
         db_data->argon2id_iter = old_iter;
         db_data->argon2id_memcost = old_memcost;
         db_data->argon2id_parallelism = old_parallelism;
@@ -1336,6 +1224,36 @@ import_otps_mutation (json_t   *candidate,
     }
 
     return TRUE;
+}
+
+
+gboolean
+db_create_from_otps (DatabaseData *db_data, GSList *otps,
+                     OtpImportReport *report, GError **err)
+{
+    g_return_val_if_fail (db_data != NULL && db_data->in_memory_json_data == NULL, FALSE);
+    g_return_val_if_fail (err == NULL || *err == NULL, FALSE);
+    OtpImportReport staged = {0};
+    ImportOtpsContext context = {otps, &staged};
+    json_t *candidate = json_array ();
+    if (candidate == NULL) {
+        g_set_error_literal (err, G_IO_ERROR, G_IO_ERROR_NO_SPACE, "Could not allocate a database.");
+        return FALSE;
+    }
+    gboolean ok = import_otps_mutation (candidate, &context, err);
+    if (ok && staged.added == 0) {
+        g_set_error_literal (err, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                             "The import contains no valid tokens. No database was created.");
+        ok = FALSE;
+    }
+    if (ok)
+        ok = update_db_full (db_data, candidate, DB_WRITE_CREATE, err);
+    json_decref (candidate);
+    if (!ok)
+        staged.added = 0;
+    if (report != NULL)
+        *report = staged;
+    return ok;
 }
 
 
@@ -1576,76 +1494,46 @@ db_restore_tokens (DatabaseData *db_data, json_t *snapshot, GError **err)
 }
 
 
-static void
-refresh_committed_snapshot (DatabaseData *db_data)
+static json_t *
+stage_snapshot (json_t *candidate, GError **err)
 {
-    if (db_data->committed_json_data != NULL) {
-        json_decref (db_data->committed_json_data);
-        db_data->committed_json_data = NULL;
-    }
-    if (db_data->in_memory_json_data != NULL)
-        db_data->committed_json_data = json_deep_copy (db_data->in_memory_json_data);
+    json_t *copy = NULL;
+#ifdef OTPCLIENT_TESTING
+    if (!test_fail_snapshot)
+#endif
+        copy = json_deep_copy (candidate);
+    if (copy == NULL)
+        g_set_error_literal (err, G_IO_ERROR, G_IO_ERROR_NO_SPACE,
+                             "Could not allocate the committed database snapshot.");
+    return copy;
 }
 
 
 static void
 restore_live_from_committed (DatabaseData *db_data)
 {
-    if (db_data->committed_json_data == NULL)
-        return;
-    if (db_data->in_memory_json_data != NULL)
+    if (db_data->committed_json_data != NULL) {
         json_decref (db_data->in_memory_json_data);
-    db_data->in_memory_json_data = json_deep_copy (db_data->committed_json_data);
+        db_data->in_memory_json_data = json_incref (db_data->committed_json_data);
+    }
 }
 
 
-static gint32
-get_db_version (const gchar  *db_path,
-                GError      **err)
+gboolean
+db_prepare_direct_edit (DatabaseData *db_data, GError **err)
 {
-    GFile *in_file = g_file_new_for_path (db_path);
-    GFileInputStream *in_stream = g_file_read (in_file, NULL, err);
-    if (!in_stream) {
-        cleanup_db_gfile (in_file, NULL, NULL);
-        return -1;
+    if (db_data->committed_json_data == NULL ||
+        db_data->in_memory_json_data != db_data->committed_json_data)
+        return TRUE;
+    json_t *working = json_deep_copy (db_data->committed_json_data);
+    if (working == NULL) {
+        g_set_error_literal (err, G_IO_ERROR, G_IO_ERROR_NO_SPACE,
+                             "Could not allocate the database working copy.");
+        return FALSE;
     }
-
-    guint8 header[DB_HEADER_NAME_LEN + 4] = {0};
-    gsize bytes_read = 0;
-    if (!g_input_stream_read_all (G_INPUT_STREAM(in_stream), header, sizeof (header),
-                                  &bytes_read, NULL, err)) {
-        cleanup_db_gfile (in_file, in_stream, NULL);
-        return -1;
-    }
-
-    if (bytes_read < DB_HEADER_NAME_LEN) {
-        cleanup_db_gfile (in_file, in_stream, NULL);
-        return 1;
-    }
-    if (memcmp (DB_HEADER_NAME, header, DB_HEADER_NAME_LEN) != 0) {
-        cleanup_db_gfile (in_file, in_stream, NULL);
-        return 1;
-    }
-    if (bytes_read < sizeof (header)) {
-        g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
-                     "Database header is truncated.");
-        cleanup_db_gfile (in_file, in_stream, NULL);
-        return -1;
-    }
-
-    // v3 writes the version explicitly with write_be32, so bytes [9..12] are
-    // 00 00 00 03. v2 wrote a zero-initialized DbHeaderData_v2 struct whose
-    // 3 bytes of padding before `gint32 db_version` are zero, followed by the
-    // LE int32 value 2 - i.e. bytes [9..12] are 00 00 00 02. Both layouts
-    // round-trip cleanly through read_be32. A previous attempt fell back to a
-    // native-endian memcpy when read_be32 != 3, which turned a v2 file's
-    // 00 00 00 02 into 0x02000000 (33554432) and tripped the "future version"
-    // guard, locking users out of legitimate v2 databases.
-    guint32 version = read_be32 (header + DB_HEADER_NAME_LEN);
-    if (version < 2)
-        version = 2;
-    cleanup_db_gfile (in_file, in_stream, NULL);
-    return (gint32) version;
+    json_decref (db_data->in_memory_json_data);
+    db_data->in_memory_json_data = working;
+    return TRUE;
 }
 
 
@@ -1676,9 +1564,7 @@ get_db_derived_key (DatabaseData  *db_data,
 
     guchar *derived_key = NULL;
     if (db_version < 2) {
-        // v1 (PBKDF2) databases were always written with the legacy length, so
-        // their decrypt path keeps the legacy behavior. After successful load
-        // the caller migrates the DB to v2 with the corrected length.
+        /* v1 always used the character count for PBKDF2. */
         pwd_len = (gsize) g_utf8_strlen (db_data->key, -1);
 
         gsize key_len = gcry_cipher_get_algo_keylen (GCRY_CIPHER_AES256);
@@ -1707,19 +1593,23 @@ get_db_derived_key (DatabaseData  *db_data,
         // entry from the same file.
         if (!use_legacy_length
             && db_data->has_cached_key
-            && db_data->cached_derived_key != NULL
+            && db_data->cached_key != NULL
             && memcmp (db_data->cached_salt, salt, KDF_SALT_SIZE) == 0) {
-            guint8 pwd_hash[32];
-            gcry_md_hash_buffer (GCRY_MD_SHA256, pwd_hash, db_data->key, pwd_len);
-            gboolean pwd_matches = (memcmp (db_data->cached_pwd_hash, pwd_hash, sizeof (pwd_hash)) == 0);
-            explicit_bzero (pwd_hash, sizeof (pwd_hash));
+            gcry_md_hd_t md = NULL;
+            gboolean pwd_matches = FALSE;
+            if (gcry_md_open (&md, GCRY_MD_SHA256, GCRY_MD_FLAG_SECURE) == 0) {
+                gcry_md_write (md, db_data->key, pwd_len);
+                pwd_matches = memcmp (db_data->cached_key->pwd_hash,
+                                      gcry_md_read (md, GCRY_MD_SHA256), 32) == 0;
+                gcry_md_close (md);
+            }
             if (pwd_matches) {
                 derived_key = gcry_malloc_secure (ARGON2ID_KEYLEN);
                 if (derived_key == NULL) {
                     g_set_error (err, secmem_alloc_error_gquark (), SECMEM_ALLOC_ERRCODE, "Error while allocating secure memory.");
                     return NULL;
                 }
-                memcpy (derived_key, db_data->cached_derived_key, ARGON2ID_KEYLEN);
+                memcpy (derived_key, db_data->cached_key->derived_key, ARGON2ID_KEYLEN);
                 return derived_key;
             }
         }
@@ -1837,12 +1727,12 @@ try_decrypt_v2 (DatabaseData    *db_data,
     // that only ended at process exit (#448). The legacy-length retry is
     // one-shot for pre-fix files and must not populate the cache.
     if (!use_legacy_length) {
-        if (db_data->cached_derived_key == NULL)
-            db_data->cached_derived_key = gcry_malloc_secure (ARGON2ID_KEYLEN);
-        if (db_data->cached_derived_key != NULL) {
-            memcpy (db_data->cached_derived_key, derived_key, ARGON2ID_KEYLEN);
+        if (db_data->cached_key == NULL)
+            db_data->cached_key = gcry_malloc_secure (sizeof *db_data->cached_key);
+        if (db_data->cached_key != NULL) {
+            memcpy (db_data->cached_key->derived_key, derived_key, ARGON2ID_KEYLEN);
             memcpy (db_data->cached_salt, header_data->salt, KDF_SALT_SIZE);
-            gcry_md_hash_buffer (GCRY_MD_SHA256, db_data->cached_pwd_hash,
+            gcry_md_hash_buffer (GCRY_MD_SHA256, db_data->cached_key->pwd_hash,
                                  db_data->key, strlen (db_data->key));
             db_data->has_cached_key = TRUE;
         }
@@ -1924,12 +1814,12 @@ try_decrypt_v3 (DatabaseData  *db_data,
     gcry_cipher_close (hd);
 
     if (!use_legacy_length) {
-        if (db_data->cached_derived_key == NULL)
-            db_data->cached_derived_key = gcry_malloc_secure (ARGON2ID_KEYLEN);
-        if (db_data->cached_derived_key != NULL) {
-            memcpy (db_data->cached_derived_key, derived_key, ARGON2ID_KEYLEN);
+        if (db_data->cached_key == NULL)
+            db_data->cached_key = gcry_malloc_secure (sizeof *db_data->cached_key);
+        if (db_data->cached_key != NULL) {
+            memcpy (db_data->cached_key->derived_key, derived_key, ARGON2ID_KEYLEN);
             memcpy (db_data->cached_salt, salt, KDF_SALT_SIZE);
-            gcry_md_hash_buffer (GCRY_MD_SHA256, db_data->cached_pwd_hash,
+            gcry_md_hash_buffer (GCRY_MD_SHA256, db_data->cached_key->pwd_hash,
                                  db_data->key, strlen (db_data->key));
             db_data->has_cached_key = TRUE;
         }
@@ -2009,6 +1899,27 @@ decrypt_db (DatabaseData *db_data,
         total_read += (gsize) n;
     }
     close (fd);
+
+    /* v1 has no magic. In native v2 the padding after the magic plus the
+     * low-order version byte (little endian) look like a big-endian 2.
+     * Big-endian v2 has a zero there. Read the version from the same
+     * opened file that supplied the ciphertext. */
+    db_data->current_db_version = 1;
+    if (file_size >= DB_HEADER_NAME_LEN && memcmp (file_buf, DB_HEADER_NAME, DB_HEADER_NAME_LEN) == 0) {
+        if (file_size < DB_HEADER_NAME_LEN + 4) {
+            g_set_error_literal (err, generic_error_gquark (), GENERIC_ERRCODE, "Database header is truncated.");
+            g_free (file_buf);
+            return NULL;
+        }
+        guint32 version = read_be32 (file_buf + DB_HEADER_NAME_LEN);
+        if (version > DB_VERSION) {
+            g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
+                         "Unsupported future database version %u.", version);
+            g_free (file_buf);
+            return NULL;
+        }
+        db_data->current_db_version = MAX (2u, version);
+    }
 
     gsize header_data_size = 0;
     if (db_data->current_db_version == 1)
@@ -2096,8 +2007,6 @@ decrypt_db (DatabaseData *db_data,
             if (byte_len != char_len) {
                 g_clear_error (err);
                 dec_buf = try_decrypt_v2 (db_data, header_data_v2, enc_buf, enc_buf_size, tag, TRUE, err);
-                if (dec_buf != NULL)
-                    db_data->needs_legacy_kdf_migration = TRUE;
             }
         }
         g_free (header_data_v2);
@@ -2150,6 +2059,7 @@ decrypt_db (DatabaseData *db_data,
     if (dec_buf != NULL) {
         gcry_md_hash_buffer (GCRY_MD_SHA256, db_data->loaded_file_digest,
                              file_buf, file_size);
+        db_data->loaded_file_size = file_size;
         db_data->has_loaded_file_digest = TRUE;
     }
     g_free (file_buf);
@@ -2157,55 +2067,34 @@ decrypt_db (DatabaseData *db_data,
 }
 
 
-/* Install the external-modification baseline from the exact bytes the atomic
- * commit wrote (header || ciphertext || tag), without reopening the
- * destination file. On the (practically unreachable) hashing failure the
- * explicit policy is to run the next save WITHOUT an external-change baseline
- * and say so in the journal: a save cannot report failure here because the
- * write has already committed, and silently keeping a stale pre-write hash
- * would block every future save with "Database changed on disk". */
-static void
-install_committed_file_digest (DatabaseData *db_data,
-                               const guint8 *header, gsize header_len,
-                               const guint8 *enc_buf, gsize enc_len,
-                               const guint8 *tag,    gsize tag_len)
+static gboolean
+stage_file_digest (const guint8 *header, gsize header_len, const guint8 *ciphertext,
+                   gsize ciphertext_len, const guint8 tag[TAG_SIZE],
+                   guint8 digest[32], GError **err)
 {
     gcry_md_hd_t md = NULL;
 #ifdef OTPCLIENT_TESTING
-    gboolean injected_failure = test_fail_committed_digest;
-#else
-    gboolean injected_failure = FALSE;
+    if (!test_fail_committed_digest)
 #endif
-    if (injected_failure ||
-        gcry_md_open (&md, GCRY_MD_SHA256, 0) != GPG_ERR_NO_ERROR) {
-        db_data->has_loaded_file_digest = FALSE;
-        g_warning ("Could not baseline the committed database file; "
-                   "the external-modification guard is disabled until the next save or reload.");
-        return;
+        gcry_md_open (&md, GCRY_MD_SHA256, 0);
+    if (md == NULL) {
+        g_set_error_literal (err, generic_error_gquark (), GENERIC_ERRCODE,
+                             "Could not compute the database digest before saving.");
+        return FALSE;
     }
-
-    /* gcry_md_write cannot fail (void); a NULL from gcry_md_read is the only
-     * observable failure. */
     gcry_md_write (md, header, header_len);
-    gcry_md_write (md, enc_buf, enc_len);
-    gcry_md_write (md, tag, tag_len);
-    const guint8 *digest = gcry_md_read (md, GCRY_MD_SHA256);
-    if (digest != NULL) {
-        memcpy (db_data->loaded_file_digest, digest, 32);
-        db_data->has_loaded_file_digest = TRUE;
-    } else {
-        db_data->has_loaded_file_digest = FALSE;
-        g_warning ("Could not baseline the committed database file; "
-                   "the external-modification guard is disabled until the next save or reload.");
-    }
+    gcry_md_write (md, ciphertext, ciphertext_len);
+    gcry_md_write (md, tag, TAG_SIZE);
+    memcpy (digest, gcry_md_read (md, GCRY_MD_SHA256), 32);
     gcry_md_close (md);
+    return TRUE;
 }
 
 
 static gboolean
 encrypt_db (DatabaseData *db_data,
             json_t       *json_data,
-            gboolean      create_only,
+            DbWriteMode   mode,
             GError      **err)
 {
     g_return_val_if_fail (err == NULL || *err == NULL, FALSE);
@@ -2350,22 +2239,15 @@ encrypt_db (DatabaseData *db_data,
         return FALSE;
     }
 
-    gboolean wrote = atomic_write_database (db_data->db_path, header_data, sizeof (header_data),
-                                            enc_buffer, input_data_len, tag, create_only, err);
+    guint8 digest[32];
+    gboolean wrote = stage_file_digest (header_data, sizeof header_data, enc_buffer,
+                                        input_data_len, tag, digest, err) &&
+        atomic_write_database (db_data->db_path, header_data, sizeof header_data,
+                               enc_buffer, input_data_len, tag, mode, db_data, err);
     if (wrote) {
-        /* Baseline the external-modification guard from the exact bytes the
-         * atomic commit just wrote. Re-reading the destination (the old
-         * compute_file_digest path) could observe a concurrent writer's bytes,
-         * and when the re-read failed the buffer kept the pre-write content
-         * hash while being marked fresh - arming the guard with a stale
-         * baseline and locking the user out of saving until reload, even
-         * though the write itself had already committed and could not be
-         * turned into an ordinary save failure. Hashing the in-memory buffers
-         * cannot fail spuriously; if hashing is somehow unavailable, fall back
-         * to no baseline for this generation (install_ ... explains the
-         * policy). The tag is hashed before its wipe below. */
-        install_committed_file_digest (db_data, header_data, sizeof (header_data),
-                                       enc_buffer, input_data_len, tag, TAG_SIZE);
+        memcpy (db_data->loaded_file_digest, digest, sizeof digest);
+        db_data->loaded_file_size = sizeof header_data + input_data_len + TAG_SIZE;
+        db_data->has_loaded_file_digest = TRUE;
     }
     explicit_bzero (tag, TAG_SIZE);
     if (!wrote) {
@@ -2377,12 +2259,12 @@ encrypt_db (DatabaseData *db_data,
     // the same (password, salt) skip the 150 ms Argon2id derivation. Without
     // this, the first save after a fresh unlock paid the derive cost but
     // discarded the result, forcing the next save to redo the work.
-    if (db_data->cached_derived_key == NULL)
-        db_data->cached_derived_key = gcry_malloc_secure (ARGON2ID_KEYLEN);
-    if (db_data->cached_derived_key != NULL) {
-        memcpy (db_data->cached_derived_key, derived_key, ARGON2ID_KEYLEN);
+    if (db_data->cached_key == NULL)
+        db_data->cached_key = gcry_malloc_secure (sizeof *db_data->cached_key);
+    if (db_data->cached_key != NULL) {
+        memcpy (db_data->cached_key->derived_key, derived_key, ARGON2ID_KEYLEN);
         memcpy (db_data->cached_salt, salt, KDF_SALT_SIZE);
-        gcry_md_hash_buffer (GCRY_MD_SHA256, db_data->cached_pwd_hash,
+        gcry_md_hash_buffer (GCRY_MD_SHA256, db_data->cached_key->pwd_hash,
                              db_data->key, strlen (db_data->key));
         db_data->has_cached_key = TRUE;
     }
@@ -2390,179 +2272,159 @@ encrypt_db (DatabaseData *db_data,
     free_db_resources (hd, derived_key, enc_buffer, NULL, NULL, NULL);
 
     db_data->current_db_version = DB_VERSION;
-    db_data->needs_legacy_kdf_migration = FALSE;
     return TRUE;
 }
 
 
-static gboolean
-backup_db (const gchar *path,
-           GError     **out_err)
-{
-    GError *err = NULL;
-    g_autofree gchar *dst_path = g_strconcat (path, ".bak", NULL);
-
-    GFile *src = g_file_new_for_path (path);
-    GFile *dst = g_file_new_for_path (dst_path);
-
-    /* Tighten umask so a freshly-created destination is born 0600 instead of
-     * exposing the encrypted blob (and Argon2id salt+params) for the duration
-     * of the copy. Restore immediately after. */
-    mode_t old_umask = umask (0077);
-    gboolean copied = g_file_copy (src, dst, G_FILE_COPY_OVERWRITE | G_FILE_COPY_NOFOLLOW_SYMLINKS, NULL, NULL, NULL, &err);
-    umask (old_umask);
-
-    if (!copied) {
-        g_propagate_prefixed_error (out_err, err, "Couldn't create the backup: ");
-        err = NULL;
-    } else {
-        /* Belt-and-braces: if the destination already existed with broader
-         * perms, g_file_copy preserves them. Force 0600 unconditionally. */
-        if (g_chmod (dst_path, 0600) != 0) {
-            g_set_error (out_err, generic_error_gquark (), GENERIC_ERRCODE,
-                         "Failed to chmod 0600 on %s: %s", dst_path, g_strerror (errno));
-            copied = FALSE;
-        } else {
-            /* Callers own user-facing status; shared writes keep stdout clean. */
-        }
-    }
-
-    g_object_unref (src);
-    g_object_unref (dst);
-    return copied;
-}
-
-
-/* Copy the database to `<path>.bak` before it is overwritten, so the .bak
- * always holds the generation before the most recent successful write. It used
- * to be taken again afterwards, which left the .bak byte-identical to the live
- * database and therefore useless for recovering an unwanted change.
- *
- * Best effort by design: see the call sites for why a failed copy must not
- * abort the save. */
+/* Keep the previous generation when possible. A full backup directory need
+ * not block saving the main database. */
 static void
 backup_previous_generation (const gchar *path)
 {
-    GError *err = NULL;
-    if (!backup_db (path, &err)) {
-        g_warning ("Could not refresh the backup of '%s': %s. The database was still saved, "
-                   "but '%s.bak' now holds an older copy.",
-                   path, err != NULL ? err->message : "unknown error", path);
-        g_clear_error (&err);
+    g_autofree gchar *destination = g_strconcat (path, ".bak", NULL);
+    g_autofree gchar *error = db_copy_to (path, destination);
+    if (error != NULL)
+        g_warning ("Could not refresh the backup of '%s': %s", path, error);
+}
+
+
+static gboolean
+backup_destination_is_distinct (const gchar *dst_path, const struct stat *source, GError **err)
+{
+    struct stat destination;
+    if (g_stat (dst_path, &destination) != 0) {
+        if (errno == ENOENT)
+            return TRUE;
+        g_set_error (err, G_FILE_ERROR, g_file_error_from_errno (errno),
+                     _("Could not inspect the backup destination: %s"), g_strerror (errno));
+        return FALSE;
     }
+    if (source->st_dev == destination.st_dev && source->st_ino == destination.st_ino) {
+        g_set_error_literal (err, G_IO_ERROR, G_IO_ERROR_EXISTS,
+                             _("The backup destination is the source database."));
+        return FALSE;
+    }
+    return TRUE;
 }
 
 
 gchar *
-db_copy_to (const gchar *src_path,
-            const gchar *dst_path)
+db_copy_to (const gchar *src_path, const gchar *dst_path)
 {
     g_return_val_if_fail (src_path != NULL, g_strdup (_("Source path is NULL")));
     g_return_val_if_fail (dst_path != NULL, g_strdup (_("Destination path is NULL")));
 
-    GFile *src = g_file_new_for_path (src_path);
-    GFile *dst = g_file_new_for_path (dst_path);
-
-    GError *err = NULL;
-    mode_t old_umask = umask (0077);
-    gboolean copied = g_file_copy (src, dst,
-                                   G_FILE_COPY_OVERWRITE | G_FILE_COPY_NOFOLLOW_SYMLINKS,
-                                   NULL, NULL, NULL, &err);
-    umask (old_umask);
-
-    gchar *error_msg = NULL;
-    if (!copied) {
-        error_msg = g_strdup_printf (_("Couldn't copy database: %s"), err->message);
-        g_clear_error (&err);
-    } else if (g_chmod (dst_path, 0600) != 0) {
-        error_msg = g_strdup_printf (_("Failed to chmod 0600 on %s: %s"),
-                                     dst_path, g_strerror (errno));
+    g_autoptr (GError) err = NULL;
+    g_autofree gchar *temp_path = NULL;
+    int dst = -1;
+    int src = path_open_safe_regular_file (src_path, &err);
+    if (src < 0)
+        return g_strdup (err->message);
+    struct stat source;
+    if (fstat (src, &source) != 0) {
+        g_set_error (&err, G_FILE_ERROR, g_file_error_from_errno (errno),
+                     _("Could not inspect the source database: %s"), g_strerror (errno));
+        goto done;
     }
+    if (!backup_destination_is_distinct (dst_path, &source, &err))
+        goto done;
+    dst = open_staged_file (dst_path, &temp_path, &err);
+    if (dst < 0)
+        goto done;
 
-    g_object_unref (src);
-    g_object_unref (dst);
-
-    return error_msg;
-}
-
-
-static gboolean
-compute_file_digest (const gchar *path,
-                     guint8       digest[32],
-                     GError     **err)
-{
-    int fd = path_open_safe_regular_file (path, err);
-    if (fd < 0)
-        return FALSE;
-
-    struct stat st;
-    if (fstat (fd, &st) != 0) {
-        g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
-                     "Cannot stat '%s': %s", path, g_strerror (errno));
-        close (fd);
-        return FALSE;
+    if (fchmod (dst, 0600) != 0) {
+        g_set_error (&err, G_FILE_ERROR, g_file_error_from_errno (errno),
+                     _("Could not set private backup permissions: %s"), g_strerror (errno));
+        goto done;
     }
-    if (st.st_size < 0 || st.st_size > G_MAXSIZE) {
-        g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
-                     "File size for '%s' is invalid.", path);
-        close (fd);
-        return FALSE;
-    }
-
-    gsize size = (gsize) st.st_size;
-    g_autofree guint8 *buf = g_malloc0 (size > 0 ? size : 1);
-    gsize total = 0;
-    while (total < size) {
-        ssize_t n = read (fd, buf + total, size - total);
+    guint8 buffer[16384];
+    off_t remaining = source.st_size;
+    while (remaining > 0) {
+        size_t requested = (size_t) MIN (remaining, (off_t) sizeof buffer);
+        ssize_t n = read (src, buffer, requested);
         if (n < 0) {
             if (errno == EINTR)
                 continue;
-            g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
-                         "Failed to read '%s': %s", path, g_strerror (errno));
-            close (fd);
-            return FALSE;
+            g_set_error (&err, G_FILE_ERROR, g_file_error_from_errno (errno),
+                         _("Could not read the source database: %s"), g_strerror (errno));
+            goto done;
         }
         if (n == 0) {
-            g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
-                         "Short read while hashing '%s'.", path);
-            close (fd);
-            return FALSE;
+            g_set_error_literal (&err, G_IO_ERROR, G_IO_ERROR_PARTIAL_INPUT,
+                                 _("The source database was truncated during the backup."));
+            goto done;
         }
-        total += (gsize) n;
+        if (!write_all_fd (dst, buffer, (gsize) n, &err))
+            goto done;
+        remaining -= n;
     }
-    close (fd);
 
-    gcry_md_hash_buffer (GCRY_MD_SHA256, digest, buf, size);
-    return TRUE;
+#ifdef OTPCLIENT_TESTING
+    if (test_before_publish != NULL)
+        test_before_publish (dst_path, test_before_publish_data);
+#endif
+    struct stat after;
+    if (fstat (src, &after) != 0) {
+        g_set_error (&err, G_FILE_ERROR, g_file_error_from_errno (errno),
+                     _("Could not verify the source database: %s"), g_strerror (errno));
+    } else if (after.st_size != source.st_size ||
+               after.st_mtim.tv_sec != source.st_mtim.tv_sec ||
+               after.st_mtim.tv_nsec != source.st_mtim.tv_nsec) {
+        g_set_error_literal (&err, G_IO_ERROR, G_IO_ERROR_FAILED,
+                             _("The source database changed during the backup."));
+    } else {
+        backup_destination_is_distinct (dst_path, &source, &err);
+    }
+
+done:
+    close (src);
+    finish_staged_file (dst, temp_path, dst_path, &err);
+    return err != NULL ? g_strdup (err->message) : NULL;
 }
 
 
 static gboolean
-loaded_file_digest_matches (DatabaseData *db_data,
-                            GError      **err)
+loaded_file_digest_matches (DatabaseData *db_data, GError **err)
 {
-    guint8 current_digest[32];
-    if (!compute_file_digest (db_data->db_path, current_digest, err))
+    int fd = path_open_safe_regular_file (db_data->db_path, err);
+    if (fd < 0)
         return FALSE;
-    if (memcmp (current_digest, db_data->loaded_file_digest, sizeof (current_digest)) != 0) {
-        g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
-                     "Database changed on disk after it was loaded; refusing to overwrite newer data.");
+    struct stat st;
+    if (fstat (fd, &st) != 0) {
+        g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE, "Could not stat database: %s", g_strerror (errno));
+        close (fd);
         return FALSE;
     }
-    return TRUE;
-}
-
-
-static void
-cleanup_db_gfile (GFile    *file,
-                  gpointer  stream,
-                  GError   *err)
-{
-    g_object_unref (file);
-    g_clear_error (&err);
-
-    if (stream != NULL)
-        g_object_unref (stream);
+    gboolean matches = FALSE;
+    if (st.st_size >= 0 && (guint64) st.st_size == db_data->loaded_file_size) {
+        g_autoptr (GChecksum) checksum = g_checksum_new (G_CHECKSUM_SHA256);
+        guint8 buf[16384];
+        gsize left = db_data->loaded_file_size;
+        while (left > 0) {
+            ssize_t n = read (fd, buf, MIN (left, sizeof buf));
+            if (n < 0 && errno == EINTR)
+                continue;
+            if (n < 0) {
+                g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
+                             "Could not read database: %s", g_strerror (errno));
+                close (fd);
+                return FALSE;
+            }
+            if (n == 0)
+                break;
+            g_checksum_update (checksum, buf, n);
+            left -= (gsize) n;
+        }
+        guint8 digest[32];
+        gsize size = sizeof digest;
+        g_checksum_get_digest (checksum, digest, &size);
+        matches = left == 0 && memcmp (digest, db_data->loaded_file_digest, size) == 0;
+    }
+    close (fd);
+    if (!matches)
+        g_set_error_literal (err, generic_error_gquark (), GENERIC_ERRCODE,
+                             "Database changed on disk after it was loaded; refusing to overwrite newer data.");
+    return matches;
 }
 
 

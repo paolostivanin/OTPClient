@@ -35,17 +35,10 @@ gboolean              otpclient_application_set_db_data (OTPClientApplication *s
 void                  otpclient_application_switch_to_db (OTPClientApplication *self,
                                                           const gchar          *db_path);
 
-/* Move the keyring entry of the database that is currently open from the path
- * it used to live at to the one it lives at now. The keyring is keyed by
- * absolute path, so a database that moved otherwise keeps its password under a
- * key nothing looks up again: automatic unlock quietly stops working and the
- * old entry lingers. Call after a relocation has been loaded successfully, so
- * that the key in db_data is one the database has actually accepted.
- *
- * Does nothing unless Secret Service is enabled, and clears the old entry only
- * once the new one is stored. */
-void                  otpclient_application_relocate_stored_password (OTPClientApplication *self,
-                                                                      const gchar          *old_db_path);
+/* Store the active database's verified password if Secret Service is enabled.
+ * For a relocation, clear old_db_path only after the new entry is stored. */
+void                  otpclient_application_store_verified_password (OTPClientApplication *self,
+                                                                     const gchar          *old_db_path);
 
 /* TRUE between on_password_received handing db_data to the unlock worker
  * and on_unlock_done firing. Window callers must consult this before any

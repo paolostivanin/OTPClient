@@ -107,8 +107,8 @@ export_twofas (const gchar *export_path,
     json_t *enc_root = NULL;
     json_t *services_array = NULL;
     json_t *groups_array = NULL;
-    GFile *out_gfile = NULL;
-    GFileOutputStream *out_stream = NULL;
+    g_autofree gchar *temp_path = NULL;
+    int fd = -1;
     gchar *json_data = NULL;
     gchar *json_enc_data = NULL;
     gchar *encoded_data = NULL;
@@ -235,13 +235,9 @@ export_twofas (const gchar *export_path,
     }
     gsize json_data_size = strlen (json_data);
 
-    out_gfile = g_file_new_for_path (export_path);
-    out_stream = g_file_replace (out_gfile, NULL, FALSE, G_FILE_CREATE_REPLACE_DESTINATION | G_FILE_CREATE_PRIVATE, NULL, &err);
-    if (out_stream == NULL) {
-        // C1: g_file_replace already populated err; previously the code blindly
-        // proceeded into the password branch and crashed on disk-full / R-O.
+    fd = open_staged_file (export_path, &temp_path, &err);
+    if (fd < 0)
         goto end;
-    }
 
     if (password != NULL) {
         salt = g_malloc0 (TWOFAS_SALT);
@@ -277,7 +273,11 @@ export_twofas (const gchar *export_path,
             goto end;
         }
         guchar tag[TWOFAS_TAG];
-        gcry_cipher_gettag (hd, tag, TWOFAS_TAG);
+        if (gcry_cipher_gettag (hd, tag, TWOFAS_TAG) != 0) {
+            g_set_error_literal (&err, generic_error_gquark (), GENERIC_ERRCODE,
+                                 "Could not authenticate the encrypted export.");
+            goto end;
+        }
         gcry_cipher_close (hd);
         hd = NULL;
 
@@ -311,14 +311,12 @@ export_twofas (const gchar *export_path,
             g_set_error (&err, generic_error_gquark (), GENERIC_ERRCODE, "Couldn't dump json data");
             goto end;
         }
-        if (!output_stream_write_all_exact (G_OUTPUT_STREAM(out_stream), json_enc_data, strlen (json_enc_data), &err)) {
-            // err is set by g_output_stream_write.
+        if (!write_all_fd (fd, json_enc_data, strlen (json_enc_data), &err)) {
             goto end;
         }
     } else {
         // write the plain json to disk
-        if (!output_stream_write_all_exact (G_OUTPUT_STREAM(out_stream), json_data, json_data_size, &err)) {
-            // err is set by g_output_stream_write.
+        if (!write_all_fd (fd, json_data, json_data_size, &err)) {
             goto end;
         }
     }
@@ -344,9 +342,7 @@ end:
     if (services_array != NULL) json_decref (services_array);
     if (groups_array != NULL) json_decref (groups_array);
     if (root != NULL) json_decref (root);
-    output_stream_close_checked (G_OUTPUT_STREAM (out_stream), &err);
-    if (out_stream != NULL) g_object_unref (out_stream);
-    if (out_gfile != NULL) g_object_unref (out_gfile);
+    finish_staged_file (fd, temp_path, export_path, &err);
 
     gchar *ret = (err != NULL ? g_strdup (err->message) : NULL);
     g_clear_error (&err);
@@ -630,37 +626,35 @@ get_reference_data (guchar *derived_key,
     const gchar *reference = "tRViSsLKzd86Hprh4ceC2OP7xazn4rrt4xhfEUbOjxLX8Rc3mkISXE0lWbmnWfggogbBJhtYgpK6fMl1D6mtsy92R3HkdGfwuXbzLebqVFJsR7IZ2w58t938iymwG4824igYy1wi6n2WDpO1Q1P69zwJGs2F5a1qP4MyIiDSD7NCV2OvidXQCBnDlGfmz0f1BQySRkkt4ryiJeCjD2o4QsveJ9uDBUn8ELyOrESv5R5DMDkD4iAF8TXU7KyoJujd";
 
     // 2FAS requires a new IV for this reference data
-    guchar *iv = g_malloc0 (TWOFAS_IV);
+    g_autofree guchar *iv = g_malloc0 (TWOFAS_IV);
     gcry_create_nonce (iv, TWOFAS_IV);
 
     gcry_cipher_hd_t hd = open_cipher_and_set_data (derived_key, iv, TWOFAS_IV);
     if (hd == NULL) {
         g_printerr ("Failed to open the cipher to encrypt the reference data.\n");
-        g_free (iv);
         return NULL;
     }
     gsize buf_size = strlen (reference);
-    guchar *enc_ref_buf = g_malloc0 (buf_size);
+    g_autofree guchar *enc_ref_buf = g_malloc0 (buf_size);
     gpg_error_t gpg_err = gcry_cipher_encrypt (hd, enc_ref_buf, buf_size, reference, buf_size);
     if (gpg_err != GPG_ERR_NO_ERROR) {
         g_printerr ("Failed to encrypt the data: %s/%s\n", gcry_strsource (gpg_err), gcry_strerror (gpg_err));
-        g_free (enc_ref_buf);
         gcry_cipher_close (hd);
         return NULL;
     }
     guchar tag[TWOFAS_TAG];
-    gcry_cipher_gettag (hd, tag, TWOFAS_TAG);
+    gpg_err = gcry_cipher_gettag (hd, tag, TWOFAS_TAG);
     gcry_cipher_close (hd);
+    if (gpg_err != GPG_ERR_NO_ERROR)
+        return NULL;
 
     gsize enc_data_with_tag_size = buf_size + TWOFAS_TAG;
     guchar *enc_data_with_tag = g_malloc0 (enc_data_with_tag_size);
     memcpy (enc_data_with_tag, enc_ref_buf, buf_size);
     memcpy (enc_data_with_tag+buf_size, tag, TWOFAS_TAG);
-    g_free (enc_ref_buf);
 
     gchar *encoded_data = get_encoded_data (enc_data_with_tag, enc_data_with_tag_size, salt, iv);
     g_free (enc_data_with_tag);
-    g_free (iv);
 
     return encoded_data;
 }

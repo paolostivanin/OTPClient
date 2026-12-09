@@ -176,11 +176,41 @@ static void
 test_malformed_scheme_ignored (void)
 {
     GSList *otps = NULL;
-    /* set_otps_from_uris splits on '\n' and only passes through tokens that
-     * contain the substring "otpauth". A bare "notauth://" without that
-     * substring is filtered out without entering parse_uri at all. */
     set_otps_from_uris ("notauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP", &otps);
     g_assert_null (otps);
+}
+
+static void
+test_scheme_and_type_specific_fields (void)
+{
+    otp_t *otp = parse_single (
+        "  OTPAUTH://totp/Acme:otpauth-support?secret=JBSWY3DPEHPK3PXP&period=45&counter=1");
+    g_assert_nonnull (otp);
+    g_assert_cmpstr (otp->account_name, ==, "otpauth-support");
+    g_assert_cmpuint (otp->period, ==, 45);
+    free_otp (otp);
+
+    otp = parse_single ("otpauth://hotp/account?secret=JBSWY3DPEHPK3PXP&counter=12&period=0");
+    g_assert_nonnull (otp);
+    g_assert_cmpuint (otp->counter, ==, 12);
+    free_otp (otp);
+}
+
+static void
+test_issuer_only_uri (void)
+{
+    json_t *record = build_json_obj ("TOTP", "alice", "Example", "JBSW Y3DP\nEHPK3PXP",
+                                      6, "SHA1", 30, 0, NULL);
+    json_object_del (record, "label");
+    g_autofree gchar *uri = get_otpauth_uri (record);
+    g_assert_nonnull (uri);
+    otp_t *otp = parse_single (uri);
+    g_assert_nonnull (otp);
+    g_assert_cmpstr (otp->issuer, ==, "Example");
+    g_assert_cmpstr (otp->account_name, ==, "");
+    g_assert_cmpstr (otp->secret, ==, "JBSWY3DPEHPK3PXP");
+    free_otp (otp);
+    json_decref (record);
 }
 
 static void
@@ -333,9 +363,9 @@ test_steam_uri_has_one_issuer (void)
     json_t *obj = build_json_obj ("TOTP", "alice", "steam",
                                   "JBSWY3DPEHPK3PXP", 5, "SHA1", 30, 0, NULL);
     g_autofree gchar *uri = get_otpauth_uri (obj);
-    const gchar *first = strstr (uri, "issuer=");
-    g_assert_nonnull (first);
-    g_assert_null (strstr (first + 1, "issuer="));
+    g_assert_nonnull (uri);
+    g_auto (GStrv) parts = g_strsplit (uri, "&issuer=", -1);
+    g_assert_cmpuint (g_strv_length (parts), ==, 2);
     g_assert_true (g_str_has_prefix (uri, "otpauth://totp/Steam:alice?"));
 
     json_decref (obj);
@@ -359,6 +389,8 @@ main (int argc, char **argv)
     g_test_add_func ("/parse-uri-extra/counter-at-max",        test_counter_at_max);
     g_test_add_func ("/parse-uri-extra/hotp-counter-required", test_hotp_requires_counter);
     g_test_add_func ("/parse-uri-extra/partial-import",        test_partial_uri_import_keeps_valid_entries);
+    g_test_add_func ("/parse-uri-extra/scheme-and-type-specific-fields", test_scheme_and_type_specific_fields);
+    g_test_add_func ("/parse-uri-extra/issuer-only", test_issuer_only_uri);
     g_test_add_func ("/parse-uri-extra/malformed-scheme",      test_malformed_scheme_ignored);
     g_test_add_func ("/parse-uri-extra/invalid-secret",        test_invalid_secret_rejected);
     g_test_add_func ("/parse-uri-extra/roundtrip-totp",        test_roundtrip_parse_emit_parse);

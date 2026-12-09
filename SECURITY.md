@@ -69,14 +69,18 @@ Parameters are bounds-checked on load; values outside these ranges are rejected.
 The v3 format uses a portable big-endian header containing the magic, version,
 IV, salt, and Argon2id parameters. The header is authenticated along with the
 ciphertext. Legacy v1 and v2 databases can be read and are upgraded to v3 on the
-next save.
+next save. Changing the password or Argon2id parameters also replaces the
+managed `.bak` with a copy of the current vault protected by the new settings.
+If the backup is published and the live file cannot be replaced, OTPClient
+reports which credentials apply to each file.
 
 ### Memory and locking
 
 OTPClient uses libgcrypt secure memory for decrypted token JSON, cached derived
-keys, and many secret buffers. Secure allocations are cleared on release, and
-sensitive cleanup paths also use explicit wiping. This does not mean every
-temporary value, UI representation, or library-managed copy is held in locked
+keys, their password comparison digests, and many secret buffers. Secure
+allocations are cleared on release, and sensitive cleanup paths also use
+explicit wiping. This does not mean every temporary value, UI
+representation, or library-managed copy is held in locked
 memory or can be erased immediately.
 
 Locking disables access through the GUI, closes sensitive dialogs, clears their
@@ -140,12 +144,14 @@ establish a boundary against a compromised desktop session.
 The entry-list cache has a 60-second freshness limit, and database file monitors
 invalidate affected cached data. Derived keys, entries, and activation IDs are
 cleared after five minutes of provider inactivity. Changes to the provider's
-enabled state, keyword, or Secret Service setting invalidate caches and pending
-delivery authorization. These caches and the provider's ability to retrieve
-passwords from the keyring are independent of the GUI lock.
+enabled state, keyword, Secret Service setting, or configured databases
+invalidate caches and pending delivery authorization. These caches and the
+provider's ability to retrieve passwords from the keyring are independent of
+the GUI lock.
 
-Search previews expose token labels, without OTP values. Activating a result
-sends the code through a notification and attempts to copy it to the clipboard.
+Search previews display the token label, issuer, and database name when
+available. Activating a result generates the code, sends it through a
+notification, and attempts to copy it to the clipboard.
 Native notifications request transient display and a five-second expiry;
 Flatpak notifications request transient display when supported and are withdrawn
 after five seconds. Display and history handling depend on the desktop backend.

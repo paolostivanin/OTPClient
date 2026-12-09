@@ -3,6 +3,7 @@
 #include <glib/gi18n.h>
 #include <string.h>
 #include "export-dialog.h"
+#include "common.h"
 #include "import-export.h"
 #include "../otpclient-application.h"
 #include "../password-strength-widget.h"
@@ -315,10 +316,7 @@ on_file_dialog_save_complete (GObject      *source,
     }
     g_autofree gchar *path = g_file_get_path (file);
     g_object_unref (file);
-    /* g_file_get_path answers NULL for a non-native location (sftp, smb, MTP,
-     * Drive), which the chooser offers freely. Every exporter below would hand
-     * that NULL to g_file_new_for_path and report success over a file nobody
-     * wrote, so the user would be told their backup exists when it does not. */
+    /* A non-native chooser location has no path for the local export writer. */
     if (path == NULL)
     {
         gtk_label_set_text (GTK_LABEL (self->error_label),
@@ -331,10 +329,19 @@ on_file_dialog_save_complete (GObject      *source,
     g_autofree gchar *basename = g_path_get_basename (path);
     /* Preserve explicit extensions, including custom ones. Inspect only the
      * basename, ignoring a leading dot used for hidden files. */
-    if (strchr (basename + (basename[0] == '.'), '.') == NULL) {
+    gboolean add_extension = strchr (basename + (basename[0] == '.'), '.') == NULL;
+    if (add_extension) {
         gchar *extended_path = g_strconcat (path, ".", export_formats[fmt].suffix, NULL);
         g_free (path);
         path = extended_path;
+    }
+    if (paths_refer_to_same_file (self->db_data->db_path, path)) {
+        gtk_label_set_text (GTK_LABEL (self->error_label),
+                            _("The export destination is the active database. Choose another file."));
+        gtk_widget_set_visible (self->error_label, TRUE);
+        return;
+    }
+    if (add_extension) {
         g_autoptr (GFile) destination = g_file_new_for_path (path);
         if (g_file_query_exists (destination, NULL)) {
             /* The chooser confirmed the original name, not this destination.

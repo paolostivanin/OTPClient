@@ -1,6 +1,7 @@
 #include <glib/gi18n.h>
 #include "kdf-dialog.h"
 #include "gquarks.h"
+#include "../gui-misc.h"
 #include "../otpclient-application.h"
 #include "../otpclient-window.h"
 
@@ -68,24 +69,26 @@ kdf_update_done (GObject *source, GAsyncResult *result, gpointer user_data)
     g_autoptr (KdfDialog) self = g_weak_ref_get (&td->dialog_ref);
     GError *err = NULL;
     gboolean success = g_task_propagate_boolean (task, &err);
+    if (td->lock_generation != otpclient_application_get_lock_generation (app) ||
+        otpclient_application_get_app_locked (app)) {
+        if (!success)
+            gui_misc_send_notification (G_APPLICATION (app), _("KDF update failed"),
+                err != NULL ? err->message : _("Could not update KDF parameters."));
+        if (self != NULL)
+            adw_dialog_close (ADW_DIALOG (self));
+        g_clear_error (&err);
+        return;
+    }
     if (self == NULL) {
         /* Closed while applying: a failure must still reach the user, who
          * would otherwise assume the new parameters are in place. */
         GtkWindow *window = otpclient_application_get_window (app);
-        if (!success && OTPCLIENT_IS_WINDOW (window) &&
-            td->lock_generation == otpclient_application_get_lock_generation (app) &&
-            !otpclient_application_get_app_locked (app)) {
+        if (!success && OTPCLIENT_IS_WINDOW (window)) {
             g_autofree gchar *message = g_strdup_printf (
                 _("Could not update KDF parameters: %s"),
                 err != NULL ? err->message : _("unknown error"));
             otpclient_window_show_error_toast (OTPCLIENT_WINDOW (window), message);
         }
-        g_clear_error (&err);
-        return;
-    }
-    if (td->lock_generation != otpclient_application_get_lock_generation (app) ||
-        otpclient_application_get_app_locked (app)) {
-        adw_dialog_close (ADW_DIALOG (self));
         g_clear_error (&err);
         return;
     }

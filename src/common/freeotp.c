@@ -68,26 +68,27 @@ export_freeotpplus (const gchar *export_path,
     gsize index;
 
     GError *err = NULL;
-    GFile *out_gfile = g_file_new_for_path (export_path);
-    GFileOutputStream *out_stream = g_file_replace (out_gfile, NULL, FALSE, G_FILE_CREATE_REPLACE_DESTINATION | G_FILE_CREATE_PRIVATE, NULL, &err);
-    if (out_stream != NULL) {
+    g_autofree gchar *temp_path = NULL;
+    int fd = open_staged_file (export_path, &temp_path, &err);
+    if (fd >= 0) {
         json_array_foreach (json_db_data, index, db_obj) {
             // The URI carries the seed, so wipe it rather than handing the
             // plaintext back to the allocator. The file itself is cleartext by
             // definition, but that is no reason to leave a copy in the heap.
             gchar *uri = get_otpauth_uri (db_obj);
-            // g_output_stream_write expects a byte count, not Unicode characters.
-            if (!output_stream_write_all_exact (G_OUTPUT_STREAM(out_stream), uri, strlen (uri), &err)) {
+            if (uri == NULL) {
+                g_set_error (&err, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                             _("Could not export token %" G_GSIZE_FORMAT " as an OTP URI."), index + 1);
+                break;
+            }
+            if (!write_all_fd (fd, uri, strlen (uri), &err)) {
                 sensitive_g_free (uri);
                 break;
             }
             sensitive_g_free (uri);
         }
-        output_stream_close_checked (G_OUTPUT_STREAM (out_stream), &err);
-        g_object_unref (out_stream);
+        finish_staged_file (fd, temp_path, export_path, &err);
     }
-
-    g_object_unref (out_gfile);
 
     gchar *ret = (err != NULL) ? g_strdup (err->message) : NULL;
     g_clear_error (&err);

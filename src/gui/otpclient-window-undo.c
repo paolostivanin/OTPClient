@@ -206,12 +206,17 @@ on_undo_delete (AdwToast *toast, gpointer user_data)
     guint insert_pos = (undo->position <= arr_len) ? undo->position : (guint) arr_len;
     /* Restore a copy, as the batch path does: the snapshot is wiped below and
      * when its toast goes away, so the live array must not share it. */
-    json_t *restored = json_deep_copy (undo->token);
-    if (restored == NULL ||
-        json_array_insert_new (db_data->in_memory_json_data, insert_pos, restored) != 0)
-        return;
     GError *err = NULL;
-    update_db (db_data, &err);
+    if (db_prepare_direct_edit (db_data, &err)) {
+        json_t *restored = json_deep_copy (undo->token);
+        if (restored == NULL ||
+            json_array_insert_new (db_data->in_memory_json_data, insert_pos, restored) != 0) {
+            g_set_error_literal (&err, G_IO_ERROR, G_IO_ERROR_NO_SPACE,
+                                 _("Could not allocate memory to restore the token."));
+        } else {
+            update_db (db_data, &err);
+        }
+    }
     if (err != NULL) {
         g_autofree gchar *message = g_strdup_printf (
             _("Failed to restore deleted token: %s"), err->message);
@@ -272,9 +277,11 @@ on_delete_response (AdwAlertDialog *dialog, GAsyncResult *result,
         json_array_get (db_data->in_memory_json_data, pos));
     if (deleted_token == NULL)
         return;
-    json_array_remove (db_data->in_memory_json_data, pos);
     GError *err = NULL;
-    update_db (db_data, &err);
+    if (db_prepare_direct_edit (db_data, &err)) {
+        json_array_remove (db_data->in_memory_json_data, pos);
+        update_db (db_data, &err);
+    }
     if (err != NULL) {
         g_autofree gchar *message = g_strdup_printf (
             _("Failed to delete token: %s"), err->message);

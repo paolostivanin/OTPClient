@@ -122,7 +122,11 @@ if(BUILD_GUI)
             -Wl,--wrap=secret_password_store_finish
             -Wl,--wrap=secret_password_lookup_sync
             -Wl,--wrap=gtk_file_dialog_save
-            -Wl,--wrap=gtk_file_dialog_save_finish)
+            -Wl,--wrap=gtk_file_dialog_save_finish
+            -Wl,--wrap=gtk_file_dialog_open
+            -Wl,--wrap=gtk_file_dialog_open_finish
+            -Wl,--wrap=secret_password_lookup
+            -Wl,--wrap=secret_password_lookup_finish)
     target_compile_definitions(test_gui_flows PRIVATE OTPCLIENT_TESTING)
     if(BUILD_CLI)
         target_compile_definitions(test_gui_flows PRIVATE REVIEW_CLI_PATH="$<TARGET_FILE:OTPClient-cli>")

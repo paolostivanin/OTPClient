@@ -12,6 +12,7 @@ static void close_webcam_progress (OTPClientWindow *self);
 #include "otp-entry.h"
 #include "database-sidebar.h"
 #include "db-common.h"
+#include "gquarks.h"
 #include "qrcode-parser.h"
 #include "google-migration.h"
 #include "webcam-scanner.h"
@@ -1613,6 +1614,7 @@ update_empty_state (OTPClientWindow *self)
         !otpclient_application_get_app_locked (app))
         return;
     DatabaseData *db_data = app != NULL ? otpclient_application_get_db_data (app) : NULL;
+    gtk_widget_set_sensitive (self->lock_button, db_data != NULL);
     const gchar *target_page;
     if (app != NULL && otpclient_application_get_app_locked (app))
         target_page = "locked";
@@ -1729,11 +1731,14 @@ otpclient_window_set_db_actions_enabled (OTPClientWindow *self,
         "win.set-primary-db",
         "win.remove-db",
         "win.backup-tokens",
-        "win.restore-tokens",
     };
 
     for (gsize i = 0; i < G_N_ELEMENTS (db_actions); i++)
         gtk_widget_action_set_enabled (GTK_WIDGET (self), db_actions[i], enabled);
+    OTPClientApplication *app = OTPCLIENT_APPLICATION (
+        gtk_window_get_application (GTK_WINDOW (self)));
+    gtk_widget_action_set_enabled (GTK_WIDGET (self), "win.restore-tokens",
+        app == NULL || !window_database_is_unavailable (self));
     gtk_widget_set_sensitive (self->otp_list, enabled);
     /* A page shown while its widget was still disabled gets focus now. */
     if (enabled) {
@@ -2005,21 +2010,9 @@ database_row_selected (GtkListBox      *box,
     if (app == NULL)
         return;
 
-    /* Suppress redundant switches:
-     *  - Same DB already loaded -> nothing to do.
-     *  - Cold start: init_database() calls select_database() before it
-     *    sets db_data, so this fires once with current == NULL. If the
-     *    row matches the path init_database is about to load, let that
-     *    flow run; otherwise we'd stack a second password dialog. */
     DatabaseData *current = otpclient_application_get_db_data (app);
     if (current != NULL && g_strcmp0 (current->db_path, path) == 0)
         return;
-    if (current == NULL)
-    {
-        g_autofree gchar *cfg_path = gui_misc_get_db_path_from_cfg ();
-        if (g_strcmp0 (cfg_path, path) == 0)
-            return;
-    }
 
     /* Refuse the switch while an unlock worker is still reading db_data;
      * otherwise otpclient_application_switch_to_db -> set_db_data(NULL)
@@ -2285,8 +2278,13 @@ otpclient_window_select_database (OTPClientWindow *self,
 
     GtkListBoxRow *row = gtk_list_box_get_row_at_index (
         GTK_LIST_BOX (self->database_list), index);
-    if (row != NULL)
+    if (row != NULL) {
+        /* Startup and completed database operations own the actual switch.
+         * Reflect their selection without requesting another unlock. */
+        g_signal_handlers_block_by_func (self->database_list, database_row_selected, self);
         gtk_list_box_select_row (GTK_LIST_BOX (self->database_list), row);
+        g_signal_handlers_unblock_by_func (self->database_list, database_row_selected, self);
+    }
 }
 
 static void
@@ -2825,6 +2823,25 @@ on_dnd_leave (GtkDropTarget *target,
     dnd_clear_highlight (self);
 }
 
+typedef struct {
+    guint source;
+    guint destination;
+} TokenReorder;
+
+static gboolean
+reorder_token (json_t *tokens, gpointer data, GError **err)
+{
+    TokenReorder *order = data;
+    json_t *token = json_incref (json_array_get (tokens, order->source));
+    gboolean moved = token != NULL &&
+        json_array_remove (tokens, order->source) == 0 &&
+        json_array_insert (tokens, order->destination, token) == 0;
+    json_decref (token);
+    if (!moved)
+        g_set_error_literal (err, G_IO_ERROR, G_IO_ERROR_FAILED, _("Could not reorder tokens."));
+    return moved;
+}
+
 static gboolean
 on_drop (GtkDropTarget *target,
          const GValue  *value,
@@ -2883,46 +2900,19 @@ on_drop (GtkDropTarget *target,
     if (insert_pos == source_pos)
         return FALSE;
 
-    /* Reorder in GListStore */
-    g_list_store_remove (self->otp_store, source_pos);
-    g_list_store_insert (self->otp_store, insert_pos, source_entry);
-
-    /* Reorder in the JSON database */
     OTPClientApplication *app = OTPCLIENT_APPLICATION (
         gtk_window_get_application (GTK_WINDOW (self)));
-    if (app != NULL)
-    {
-        DatabaseData *db_data = otpclient_application_get_db_data (app);
-        if (db_data != NULL && db_data->in_memory_json_data != NULL)
-        {
-            json_t *arr = db_data->in_memory_json_data;
-            json_t *item = json_array_get (arr, source_pos);
-            if (item != NULL)
-            {
-                json_incref (item);
-                json_array_remove (arr, source_pos);
-                json_array_insert (arr, insert_pos, item);
-                json_decref (item);
-            }
-
-            GError *err = NULL;
-            update_db (db_data, &err);
-            if (err != NULL)
-            {
-                show_error_toast (self, _("Failed to save reordered tokens: %s"), err->message);
-                g_clear_error (&err);
-                /* update_db's failure path has already put the JSON back the
-                 * way it was, so the store is now the only thing holding the
-                 * new order and "store index == JSON index" no longer holds.
-                 * Everything that addresses a token by position reads the wrong
-                 * one after that: Generate advances and persists a different
-                 * account's HOTP counter and shows that account's code, and
-                 * Edit and Delete land on the wrong row too. Rebuild from the
-                 * JSON so the visible order is the saved one. */
-                on_db_modified (self);
-            }
-        }
+    DatabaseData *db_data = otpclient_application_get_db_data (app);
+    if (db_data == NULL)
+        return FALSE;
+    TokenReorder order = { source_pos, insert_pos };
+    g_autoptr (GError) err = NULL;
+    if (!db_transaction (db_data, reorder_token, &order, &err)) {
+        show_error_toast (self, _("Failed to save reordered tokens: %s"), err->message);
+        return TRUE;
     }
+    g_list_store_remove (self->otp_store, source_pos);
+    g_list_store_insert (self->otp_store, insert_pos, source_entry);
 
     return TRUE;
 }
@@ -4787,8 +4777,10 @@ action_show_qr (GtkWidget  *widget,
         return;
 
     gchar *otpauth_uri = get_otpauth_uri (token_obj);
-    if (otpauth_uri == NULL)
+    if (otpauth_uri == NULL) {
+        show_error_toast (self, "%s", _("Could not create an OTP URI for this token."));
         return;
+    }
 
     const gchar *label = json_string_value (json_object_get (token_obj, "label"));
     QrDisplayDialog *dlg = qr_display_dialog_new (otpauth_uri, label ? label : "Token");
@@ -4875,31 +4867,14 @@ on_move_target_password (const gchar  *current_password,
         return TRUE;
     }
 
-    /* Append the token to the target database. Every staging step can fail
-     * under memory pressure; if any of them does, stop here. The success
-     * branch below removes the source token and persists the source
-     * database, so entering it with a target save that never contained the
-     * token used to delete the only copy the user had. */
-    if (target->in_memory_json_data == NULL)
-    {
-        target->in_memory_json_data = json_array ();
-        if (target->in_memory_json_data == NULL)
-        {
-            show_error_toast (self, "%s",
-                _("Could not allocate memory to stage the token in the target database. The token was not moved."));
-            database_data_free (target);
-            return TRUE;
-        }
-    }
-
-    if (json_array_append (target->in_memory_json_data, ctx->token_json) != 0)
-    {
-        show_error_toast (self, "%s",
+    if (!db_prepare_direct_edit (target, &err) ||
+        json_array_append (target->in_memory_json_data, ctx->token_json) != 0) {
+        show_error_toast (self, "%s", err != NULL ? err->message :
             _("Could not stage the token in the target database. The token was not moved."));
+        g_clear_error (&err);
         database_data_free (target);
         return TRUE;
     }
-
     update_db (target, &err);
     if (err != NULL)
     {
@@ -4932,9 +4907,10 @@ on_move_target_password (const gchar  *current_password,
         }
         else
         {
-            json_t *removed = json_incref (current);
-            json_array_remove (src->in_memory_json_data, ctx->token_pos);
-            update_db (src, &err);
+            if (db_prepare_direct_edit (src, &err)) {
+                json_array_remove (src->in_memory_json_data, ctx->token_pos);
+                update_db (src, &err);
+            }
             if (err != NULL)
             {
                 /* update_db() restores in_memory_json_data from its committed
@@ -4946,7 +4922,6 @@ on_move_target_password (const gchar  *current_password,
                     err->message);
                 g_clear_error (&err);
             }
-            json_decref (removed);
             on_db_modified (self);
         }
     }
@@ -5102,6 +5077,19 @@ on_db_modified_idle (gpointer user_data)
     return G_SOURCE_REMOVE;
 }
 
+static gboolean
+set_token_group (OTPClientWindow *self, DatabaseData *db_data, guint pos, const gchar *group)
+{
+    g_autoptr (GArray) indices = g_array_sized_new (FALSE, FALSE, sizeof (guint), 1);
+    g_array_append_val (indices, pos);
+    g_autoptr (GError) err = NULL;
+    if (!db_set_tokens_group (db_data, indices, group, &err)) {
+        show_error_toast (self, _("Failed to change group: %s"), err->message);
+        return FALSE;
+    }
+    return TRUE;
+}
+
 static void
 action_set_group (GtkWidget  *widget,
                   const char *action_name,
@@ -5123,24 +5111,8 @@ action_set_group (GtkWidget  *widget,
     if (db_data == NULL || db_data->in_memory_json_data == NULL)
         return;
 
-    json_t *token_obj = json_array_get (db_data->in_memory_json_data, pos);
-    if (token_obj == NULL)
+    if (!set_token_group (self, db_data, pos, g_variant_get_string (parameter, NULL)))
         return;
-
-    const gchar *group_name = g_variant_get_string (parameter, NULL);
-    if (group_name != NULL && group_name[0] != '\0')
-        json_object_set_new (token_obj, "group", json_string (group_name));
-    else
-        json_object_del (token_obj, "group");
-
-    GError *err = NULL;
-    update_db (db_data, &err);
-    if (err != NULL)
-    {
-        show_error_toast (self, _("Failed to change group: %s"), err->message);
-        g_clear_error (&err);
-        return;
-    }
 
     /* Defer store rebuild so the popover menu can close cleanly first,
      * avoiding "Broken accounting of active state" warnings. */
@@ -5170,20 +5142,8 @@ action_remove_from_group (GtkWidget  *widget,
     if (db_data == NULL || db_data->in_memory_json_data == NULL)
         return;
 
-    json_t *token_obj = json_array_get (db_data->in_memory_json_data, pos);
-    if (token_obj == NULL)
+    if (!set_token_group (self, db_data, pos, NULL))
         return;
-
-    json_object_del (token_obj, "group");
-
-    GError *err = NULL;
-    update_db (db_data, &err);
-    if (err != NULL)
-    {
-        show_error_toast (self, _("Failed to remove token from group: %s"), err->message);
-        g_clear_error (&err);
-        return;
-    }
 
     /* Defer store rebuild so the popover menu can close cleanly first. */
     g_idle_add_full (G_PRIORITY_DEFAULT, on_db_modified_idle,
@@ -5240,23 +5200,8 @@ on_new_group_response (AdwAlertDialog  *dialog,
         return;
     }
 
-    json_t *token_obj = json_array_get (db_data->in_memory_json_data, ctx->token_pos);
-    if (token_obj != NULL)
-    {
-        json_object_set_new (token_obj, "group", json_string (group_name));
-
-        GError *err = NULL;
-        update_db (db_data, &err);
-        if (err != NULL)
-        {
-            show_error_toast (self, _("Failed to assign group: %s"), err->message);
-            g_clear_error (&err);
-        }
-        else
-        {
-            on_db_modified (self);
-        }
-    }
+    if (set_token_group (self, db_data, ctx->token_pos, group_name))
+        on_db_modified (self);
 
     g_weak_ref_clear (&ctx->window_ref);
     g_free (ctx);
@@ -5555,7 +5500,7 @@ on_token_right_click (GtkGestureClick *gesture,
 }
 
 static gboolean
-on_new_db_password_received (const gchar  *current_password,
+on_database_password_received (const gchar  *current_password,
                               const gchar  *password,
                               gchar       **error_message,
                               gpointer      user_data);
@@ -5564,10 +5509,11 @@ typedef struct {
     GWeakRef window_ref;
     gchar *db_path;
     gchar *replace_path;
+    gboolean create;
     /* Lock generation captured when the dialog was created. A submission that
      * lands after the session locked/switched/replaced its database is
      * permanently stale and must not reach set_db_data; see
-     * on_open_db_password_received. */
+     * on_database_password_received. */
     guint origin_generation;
 } NewDbContext;
 
@@ -5633,143 +5579,16 @@ on_new_db_file_selected (GObject      *source,
     NewDbContext *ctx = g_new0 (NewDbContext, 1);
     g_weak_ref_init (&ctx->window_ref, self);
     ctx->db_path = db_path;
+    ctx->create = TRUE;
     ctx->origin_generation = (ctx_app != NULL)
         ? otpclient_application_get_lock_generation (ctx_app) : 0;
 
     PasswordDialog *pwd_dlg = password_dialog_new_full (PASSWORD_MODE_NEW,
-                                                        on_new_db_password_received,
+                                                        on_database_password_received,
                                                         ctx,
                                                         (GDestroyNotify) new_db_context_free);
     adw_dialog_present (ADW_DIALOG (pwd_dlg), GTK_WIDGET (self));
     window_async_context_free (async_ctx);
-}
-
-static gboolean
-on_new_db_password_received (const gchar  *current_password,
-                              const gchar  *password,
-                              gchar       **error_message,
-                              gpointer      user_data)
-{
-    (void) current_password;
-    /* Owned by the dialog, freed on its dispose. The path is stolen only once
-     * every pre-flight check has passed, so a rejected submission leaves the
-     * context intact and the dialog retryable. */
-    NewDbContext *ctx = (NewDbContext *) user_data;
-    g_autoptr (OTPClientWindow) self = g_weak_ref_get (&ctx->window_ref);
-
-    if (self == NULL || self->disposing || window_database_is_unavailable (self) ||
-        password == NULL)
-        return TRUE;
-
-    OTPClientApplication *app = OTPCLIENT_APPLICATION (
-        gtk_window_get_application (GTK_WINDOW (self)));
-    if (app == NULL)
-        return TRUE;
-
-    /* A keyring-triggered unlock can still be in flight while this dialog is
-     * up (a slow secret portal at startup, say). Its worker holds a raw
-     * pointer to the active db_data; letting set_db_data run now would free
-     * it mid-Argon2id. Return FALSE with a reason so the dialog stays open
-     * and the submission can be retried once the unlock settles. */
-    if (otpclient_application_is_unlocking (app))
-    {
-        if (error_message != NULL)
-            *error_message = g_strdup (
-                _("The database is still being unlocked. Please wait a moment and try again."));
-        return FALSE;
-    }
-
-    /* The session moved on since the dialog was created (locked, switched, or
-     * replaced its database). This context is permanently stale: reject it and
-     * let the dialog close rather than install anything into the new session. */
-    if (otpclient_application_get_lock_generation (app) != ctx->origin_generation)
-    {
-        show_error_toast (self, "%s",
-                          _("The session changed while this dialog was open. Please try again."));
-        return TRUE;
-    }
-
-    gchar *db_path = g_steal_pointer (&ctx->db_path);
-
-    /* Free old db_data if present */
-    DatabaseData *old_db = otpclient_application_get_db_data (app);
-    if (old_db != NULL)
-    {
-        otpclient_window_stop_otp_timer (self);
-        g_list_store_remove_all (self->otp_store);
-    }
-
-    gint32 memlock = 0;
-    set_memlock_value (&memlock);
-
-    /* Create new DatabaseData */
-    DatabaseData *db_data = database_data_new (db_path, memlock);
-    g_free (db_path);
-    db_path = NULL;
-    db_data->key = gcry_calloc_secure (strlen (password) + 1, 1);
-    if (db_data->key == NULL) {
-        database_data_free (db_data);
-        show_error_toast (self, "%s", _("Secure memory is exhausted"));
-        return TRUE;
-    }
-    memcpy (db_data->key, password, strlen (password) + 1);
-    db_data->argon2id_iter = ARGON2ID_DEFAULT_ITER;
-    db_data->argon2id_memcost = ARGON2ID_DEFAULT_MC;
-    db_data->argon2id_parallelism = ARGON2ID_DEFAULT_PARAL;
-    db_data->current_db_version = DB_VERSION;
-
-    GError *err = NULL;
-    update_db (db_data, &err);
-    if (err != NULL)
-    {
-        show_error_toast (self, _("Could not create database: %s"), err->message);
-        g_clear_error (&err);
-        /* update_db sets in_memory_json_data = json_array() before encrypt_db
-         * runs, so a partially-initialized db_data is reachable here. The
-         * previous open-coded cleanup freed only key/db_path and leaked the
-         * json_t array. Defer to database_data_free which handles every
-         * field correctly. */
-        database_data_free (db_data);
-        return TRUE;
-    }
-
-    /* Reload to populate in_memory_json_data */
-    load_db (db_data, &err);
-    if (err != NULL)
-    {
-        show_error_toast (self, _("Created database but could not reload it: %s"), err->message);
-        g_clear_error (&err);
-    }
-
-    if (!otpclient_application_set_db_data (app, db_data))
-    {
-        /* set_db_data's boundary guard refused the replacement (a worker is
-         * somehow reading the current database again). db_data ownership
-         * stayed with us; install nothing and say why. */
-        database_data_free (db_data);
-        show_error_toast (self, "%s",
-                          _("The database is still being unlocked. Please wait a moment and try again."));
-        return TRUE;
-    }
-
-    /* Add to sidebar. The first DB ever added is auto-set as primary by
-     * otpclient_window_add_database; subsequent creations leave the
-     * existing primary alone - only an explicit "Set as Primary" changes it. */
-    g_autofree gchar *display_name = gui_misc_derive_db_display_name (db_data->db_path);
-    otpclient_window_add_database (self, display_name, db_data->db_path);
-    otpclient_window_sync_active_flag (self);
-    otpclient_window_select_database (self,
-        (gint) g_list_model_get_n_items (G_LIST_MODEL (self->db_store)) - 1);
-
-    on_db_modified (self);
-    /* A database with no tokens adds nothing to the list, so nothing else
-     * moves the page off "no-db". */
-    update_empty_state (self);
-    otpclient_window_start_otp_timer (self);
-
-    if (db_data->in_memory_json_data != NULL)
-        otpclient_window_set_db_actions_enabled (self, TRUE);
-    return TRUE;
 }
 
 static void
@@ -5779,7 +5598,7 @@ new_db_button_clicked (GtkButton       *button,
     (void) button;
 
     /* Refuse while an unlock worker is still reading the current db_data:
-     * on_new_db_file_selected -> on_new_db_password_received eventually
+     * on_new_db_file_selected -> on_database_password_received eventually
      * calls set_db_data, which would free db_data under the worker's
      * feet. The user only loses the file dialog round-trip. */
     OTPClientApplication *app = OTPCLIENT_APPLICATION (
@@ -5801,17 +5620,6 @@ new_db_button_clicked (GtkButton       *button,
                           on_new_db_file_selected, window_async_context_new (self));
     g_object_unref (dialog);
 }
-
-static void
-on_open_db_file_selected (GObject      *source,
-                           GAsyncResult *result,
-                           gpointer      user_data);
-
-static gboolean
-on_open_db_password_received (const gchar  *current_password,
-                               const gchar  *password,
-                               gchar       **error_message,
-                               gpointer      user_data);
 
 static void
 on_open_db_file_selected (GObject      *source,
@@ -5862,7 +5670,7 @@ on_open_db_file_selected (GObject      *source,
         ? otpclient_application_get_lock_generation (ctx_app) : 0;
 
     PasswordDialog *pwd_dlg = password_dialog_new_full (PASSWORD_MODE_DECRYPT,
-                                                        on_open_db_password_received,
+                                                        on_database_password_received,
                                                         ctx,
                                                         (GDestroyNotify) new_db_context_free);
     adw_dialog_present (ADW_DIALOG (pwd_dlg), GTK_WIDGET (self));
@@ -5870,79 +5678,57 @@ on_open_db_file_selected (GObject      *source,
 }
 
 static gboolean
-on_open_db_password_received (const gchar  *current_password,
+on_database_password_received (const gchar  *current_password,
                                const gchar  *password,
                                gchar       **error_message,
                                gpointer      user_data)
 {
     (void) current_password;
-    /* Owned by the dialog, freed on its dispose. The path is stolen only once
-     * every pre-flight check has passed, so a rejected submission leaves the
-     * context intact and the dialog retryable. */
-    NewDbContext *ctx = (NewDbContext *) user_data;
+    NewDbContext *ctx = user_data;
     g_autoptr (OTPClientWindow) self = g_weak_ref_get (&ctx->window_ref);
-
-    if (self == NULL || self->disposing || window_database_is_unavailable (self) ||
-        password == NULL)
+    if (self == NULL || self->disposing || password == NULL)
         return TRUE;
 
     OTPClientApplication *app = OTPCLIENT_APPLICATION (
         gtk_window_get_application (GTK_WINDOW (self)));
-    if (app == NULL)
-        return TRUE;
-
-    /* A keyring-triggered unlock can still be in flight while this dialog is
-     * up. Its worker holds a raw pointer to the active db_data; letting
-     * set_db_data run now would free it mid-Argon2id. Return FALSE with a
-     * reason so the dialog stays open and the submission can be retried. */
-    if (otpclient_application_is_unlocking (app))
-    {
-        if (error_message != NULL)
-            *error_message = g_strdup (
-                _("The database is still being unlocked. Please wait a moment and try again."));
-        return FALSE;
-    }
-
-    /* Permanently stale: the session locked, switched, or replaced its
-     * database since this dialog was created. */
-    if (otpclient_application_get_lock_generation (app) != ctx->origin_generation)
-    {
+    if (app == NULL || otpclient_application_get_app_locked (app) ||
+        otpclient_application_get_lock_generation (app) != ctx->origin_generation) {
         show_error_toast (self, "%s",
                           _("The session changed while this dialog was open. Please try again."));
         return TRUE;
     }
-
-    gchar *db_path = g_steal_pointer (&ctx->db_path);
-    g_autofree gchar *replace_path = g_steal_pointer (&ctx->replace_path);
-
-    /* Stop current DB */
-    otpclient_window_stop_otp_timer (self);
-    g_list_store_remove_all (self->otp_store);
+    if (window_database_is_unavailable (self)) {
+        *error_message = g_strdup (_("Please wait for the current database operation to finish."));
+        return FALSE;
+    }
 
     gint32 memlock = 0;
     set_memlock_value (&memlock);
-
-    DatabaseData *db_data = database_data_new (db_path, memlock);
-    g_free (db_path);
-    db_path = NULL;
-    db_data->key = gcry_calloc_secure (strlen (password) + 1, 1);
+    DatabaseData *db_data = database_data_new (ctx->db_path, memlock);
+    db_data->key = secure_strdup (password);
     if (db_data->key == NULL) {
         database_data_free (db_data);
-        show_error_toast (self, "%s", _("Secure memory is exhausted"));
-        return TRUE;
+        *error_message = g_strdup (_("Secure memory is exhausted"));
+        return FALSE;
     }
-    memcpy (db_data->key, password, strlen (password) + 1);
 
     GError *err = NULL;
-    load_db (db_data, &err);
-    if (err != NULL)
-    {
-        show_error_toast (self, _("Could not open database: %s"), err->message);
-        g_clear_error (&err);
-        /* load_db's v1->v2 migration path can set in_memory_json_data before
-         * failing. database_data_free handles that partial state. */
+    if (ctx->create)
+        db_create (db_data, &err);
+    else
+        load_db (db_data, &err);
+    if (err != NULL) {
+        gboolean retry_password = !ctx->create &&
+            g_error_matches (err, bad_tag_gquark (), BAD_TAG_ERRCODE);
+        if (retry_password)
+            *error_message = g_strdup (_("The database password was incorrect. Please try again."));
+        else if (ctx->create)
+            show_error_toast (self, _("Could not create database: %s"), err->message);
+        else
+            show_error_toast (self, _("Could not open database: %s"), err->message);
+        g_error_free (err);
         database_data_free (db_data);
-        return TRUE;
+        return !retry_password;
     }
 
     if (!otpclient_application_set_db_data (app, db_data))
@@ -5956,46 +5742,39 @@ on_open_db_password_received (const gchar  *current_password,
         return TRUE;
     }
 
-    gboolean replaced = FALSE;
-    if (replace_path != NULL) {
-        replaced = gui_misc_replace_db_path (self->db_store, replace_path, db_data->db_path);
+    otpclient_window_clear_clipboard_now (self);
+    g_signal_handlers_block_by_func (self->database_list, database_row_selected, self);
+    gboolean replaced = ctx->replace_path != NULL &&
+        gui_misc_replace_db_path (self->db_store, ctx->replace_path, db_data->db_path);
+    if (replaced) {
         g_autofree gchar *primary_path = gui_misc_get_db_path_from_cfg ();
-        if (replaced && g_strcmp0 (primary_path, replace_path) == 0)
+        if (g_strcmp0 (primary_path, ctx->replace_path) == 0)
             gui_misc_save_db_path_to_cfg (db_data->db_path);
-        /* The sidebar and the config now point at the new location; the keyring
-         * still points at the old one, and it is keyed by path. Left alone, the
-         * recovery would hand back the database but silently cost the user
-         * their automatic unlock. */
-        if (replaced)
-            otpclient_application_relocate_stored_password (app, replace_path);
-    }
-    if (!replaced) {
+    } else {
         g_autofree gchar *display_name = gui_misc_derive_db_display_name (db_data->db_path);
         otpclient_window_add_database (self, display_name, db_data->db_path);
     }
+    otpclient_application_store_verified_password (app, replaced ? ctx->replace_path : NULL);
     otpclient_window_sync_active_flag (self);
-    gint selected_index = (gint) g_list_model_get_n_items (G_LIST_MODEL (self->db_store)) - 1;
-    if (replaced) {
-        guint n = g_list_model_get_n_items (G_LIST_MODEL (self->db_store));
-        for (guint i = 0; i < n; i++) {
-            g_autoptr (DatabaseEntry) entry = g_list_model_get_item (
-                G_LIST_MODEL (self->db_store), i);
-            if (g_strcmp0 (database_entry_get_path (entry), db_data->db_path) == 0) {
-                selected_index = (gint) i;
-                break;
-            }
+    guint n = g_list_model_get_n_items (G_LIST_MODEL (self->db_store));
+    for (guint i = 0; i < n; i++) {
+        g_autoptr (DatabaseEntry) entry = g_list_model_get_item (
+            G_LIST_MODEL (self->db_store), i);
+        if (g_strcmp0 (database_entry_get_path (entry), ctx->db_path) == 0) {
+            database_entry_set_missing (entry, FALSE);
+            otpclient_window_select_database (self, (gint) i);
+            break;
         }
     }
-    otpclient_window_select_database (self, selected_index);
 
+    g_signal_handlers_unblock_by_func (self->database_list, database_row_selected, self);
     on_db_modified (self);
     /* A database with no tokens adds nothing to the list, so nothing else
      * moves the page off "no-db". */
     update_empty_state (self);
     otpclient_window_start_otp_timer (self);
 
-    if (db_data->in_memory_json_data != NULL)
-        otpclient_window_set_db_actions_enabled (self, TRUE);
+    otpclient_window_set_db_actions_enabled (self, TRUE);
     return TRUE;
 }
 
@@ -6005,7 +5784,7 @@ otpclient_window_present_open_database (OTPClientWindow *self,
 {
     g_return_if_fail (OTPCLIENT_IS_WINDOW (self));
 
-    /* Same UAF guard as new_db_button_clicked: on_open_db_password_received
+    /* Same UAF guard as new_db_button_clicked: on_database_password_received
      * eventually calls set_db_data, which would free the in-flight db_data
      * being read by the unlock worker. */
     OTPClientApplication *app = OTPCLIENT_APPLICATION (
@@ -6057,6 +5836,9 @@ action_restore_tokens (GtkWidget  *widget,
     (void) parameter;
 
     OTPClientWindow *self = OTPCLIENT_WINDOW (widget);
+
+    if (window_database_is_unavailable (self))
+        return;
 
     /* Reuse the same picker -> password -> load_db -> add-to-sidebar pipeline
      * as the sidebar Open button. The previously active database is kept on
@@ -6306,7 +6088,10 @@ on_remove_dialog_response (AdwAlertDialog  *dialog,
     gboolean was_primary = (g_strcmp0 (database_entry_get_path (entry),
                                       primary_path) == 0);
 
+    g_signal_handlers_block_by_func (self->database_list, database_row_selected, self);
     gui_misc_remove_db_from_list (self->db_store, (guint)index);
+    gtk_list_box_unselect_all (GTK_LIST_BOX (self->database_list));
+    g_signal_handlers_unblock_by_func (self->database_list, database_row_selected, self);
     otpclient_window_invalidate_cross_db (self);
 
     /* If it was primary, set the first remaining entry as primary */
@@ -6329,8 +6114,14 @@ on_remove_dialog_response (AdwAlertDialog  *dialog,
         DatabaseData *db_data = otpclient_application_get_db_data (app);
         if (db_data != NULL &&
             g_strcmp0 (db_data->db_path, database_entry_get_path (entry)) == 0) {
+            database_data_purge_secrets (db_data);
+            otpclient_application_set_db_data (app, NULL);
             otpclient_window_stop_otp_timer (self);
+            otpclient_window_clear_clipboard_now (self);
             g_list_store_remove_all (self->otp_store);
+            otpclient_window_rebuild_groups (self);
+            otpclient_window_set_db_actions_enabled (self, FALSE);
+            update_empty_state (self);
         }
     }
 
@@ -6536,7 +6327,7 @@ otpclient_window_init (OTPClientWindow *self)
     g_signal_connect (self->split_view, "notify::show-sidebar", G_CALLBACK (split_view_sidebar_changed), self);
     g_signal_connect (self->sidebar_toggle_button, "clicked", G_CALLBACK (sidebar_toggle_clicked), self);
     g_signal_connect (self->search_entry, "activate", G_CALLBACK (search_entry_activate), self);
-g_signal_connect (self->lock_button, "clicked", G_CALLBACK (lock_button_clicked), self);
+    g_signal_connect (self->lock_button, "clicked", G_CALLBACK (lock_button_clicked), self);
     g_signal_connect (self->new_db_button, "clicked", G_CALLBACK (new_db_button_clicked), self);
     g_signal_connect (self->open_db_button, "clicked", G_CALLBACK (open_db_button_clicked), self);
     g_signal_connect (self->no_db_create_button, "clicked", G_CALLBACK (new_db_button_clicked), self);

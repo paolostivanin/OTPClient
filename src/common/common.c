@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include <glib.h>
+#include <glib/gstdio.h>
 #include <glib/gi18n.h>
 #include <gio/gio.h>
 #include <sys/resource.h>
@@ -39,14 +40,25 @@ otp_import_diagnostics_free (OtpImportDiagnostics *diagnostics)
 #define MAX_REPORTED_ISSUES 50
 
 void
+otp_import_diagnostics_note (OtpImportDiagnostics *diagnostics, guint source_index,
+                             const gchar *reason)
+{
+    if (diagnostics == NULL) return;
+    if (diagnostics->issues->len >= MAX_REPORTED_ISSUES) {
+        diagnostics->omitted++;
+        return;
+    }
+    g_ptr_array_add (diagnostics->issues,
+                     g_strdup_printf (_("Entry %u: %s"), source_index + 1, reason));
+}
+
+void
 otp_import_diagnostics_add (OtpImportDiagnostics *diagnostics, guint source_index,
                             const gchar *reason)
 {
     if (diagnostics == NULL) return;
     diagnostics->skipped_invalid++;
-    if (diagnostics->issues->len >= MAX_REPORTED_ISSUES) return;
-    g_ptr_array_add (diagnostics->issues,
-                     g_strdup_printf (_("Entry %u: %s"), source_index + 1, reason));
+    otp_import_diagnostics_note (diagnostics, source_index, reason);
 }
 
 gchar *
@@ -58,7 +70,7 @@ otp_import_diagnostics_format (const OtpImportDiagnostics *diagnostics)
             if (i > 0) g_string_append_c (text, '\n');
             g_string_append (text, g_ptr_array_index (diagnostics->issues, i));
         }
-        guint not_listed = diagnostics->skipped_invalid - diagnostics->issues->len;
+        guint not_listed = diagnostics->omitted;
         if (not_listed > 0) {
             if (text->len > 0) g_string_append_c (text, '\n');
             g_string_append_printf (text, _("... and %u more."), not_listed);
@@ -739,39 +751,97 @@ is_secmem_available (gsize    required_size,
 
 
 gboolean
-output_stream_write_all_exact (GOutputStream  *stream,
-                               const void     *buffer,
-                               gsize           count,
-                               GError        **err)
+write_all_fd (int           fd,
+              const void   *buf,
+              gsize         len,
+              GError      **err)
 {
-    gsize bytes_written = 0;
-    if (!g_output_stream_write_all (stream, buffer, count, &bytes_written, NULL, err))
-        return FALSE;
-    if (bytes_written != count) {
-        g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
-                     "Short write: wrote %" G_GSIZE_FORMAT " of %" G_GSIZE_FORMAT " bytes.",
-                     bytes_written, count);
-        return FALSE;
+    const guint8 *p = buf;
+    gsize written = 0;
+    while (written < len) {
+        ssize_t n = write (fd, p + written, len - written);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
+                         "Failed to write file: %s", g_strerror (errno));
+            return FALSE;
+        }
+        if (n == 0) {
+            g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
+                         "Short write while writing file.");
+            return FALSE;
+        }
+        written += (gsize) n;
     }
     return TRUE;
 }
 
 
-void
-output_stream_close_checked (GOutputStream  *stream,
-                             GError        **err)
+gboolean
+paths_refer_to_same_file (const gchar *first, const gchar *second)
 {
-    if (stream == NULL) return;
+    if (g_str_equal (first, second))
+        return TRUE;
+    GStatBuf a, b;
+    return g_stat (first, &a) == 0 && g_stat (second, &b) == 0 &&
+           a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+}
 
-    GError *close_err = NULL;
-    if (!g_output_stream_close (stream, NULL, &close_err)) {
-        // Keep whatever failed first: a write error explains a close error, not
-        // the other way round.
-        if (err != NULL && *err == NULL) {
-            *err = close_err;
-            return;
-        }
-        g_error_free (close_err);
+gboolean
+fsync_parent_dir (const gchar *path)
+{
+    g_autofree gchar *dir = g_path_get_dirname (path);
+    int dir_fd = g_open (dir, O_RDONLY | O_CLOEXEC, 0);
+    if (dir_fd < 0)
+        return FALSE;
+    if (fsync (dir_fd) != 0) {
+        int saved_errno = errno;
+        close (dir_fd);
+        errno = saved_errno;
+        return FALSE;
+    }
+    return close (dir_fd) == 0;
+}
+
+
+/* Stage backups and migration exports beside their destination for atomic replacement. */
+int
+open_staged_file (const gchar *destination, gchar **temp_path, GError **err)
+{
+    g_autofree gchar *dir = g_path_get_dirname (destination);
+    g_autofree gchar *path = g_build_filename (dir, ".otpclient-export-XXXXXX", NULL);
+    int fd = g_mkstemp_full (path, O_WRONLY | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        g_set_error (err, G_FILE_ERROR, g_file_error_from_errno (errno),
+                     _("Could not create a temporary file in '%s': %s"), dir, g_strerror (errno));
+        return -1;
+    }
+    *temp_path = g_steal_pointer (&path);
+    return fd;
+}
+
+void
+finish_staged_file (int fd, const gchar *temp_path, const gchar *destination, GError **err)
+{
+    if (fd < 0)
+        return;
+
+    if (*err == NULL && fsync (fd) != 0)
+        g_set_error (err, G_FILE_ERROR, g_file_error_from_errno (errno),
+                     _("Could not flush the temporary file: %s"), g_strerror (errno));
+    if (close (fd) != 0 && *err == NULL)
+        g_set_error (err, G_FILE_ERROR, g_file_error_from_errno (errno),
+                     _("Could not close the temporary file: %s"), g_strerror (errno));
+    if (*err == NULL && g_rename (temp_path, destination) != 0)
+        g_set_error (err, G_FILE_ERROR, g_file_error_from_errno (errno),
+                     _("Could not save the file to '%s': %s"), destination, g_strerror (errno));
+
+    if (*err != NULL) {
+        if (g_unlink (temp_path) != 0)
+            g_warning ("Could not remove temporary file '%s': %s", temp_path, g_strerror (errno));
+    } else if (!fsync_parent_dir (destination)) {
+        g_warning ("Could not sync the directory for '%s': %s", destination, g_strerror (errno));
     }
 }
 
@@ -784,7 +854,7 @@ path_open_safe_regular_file (const gchar  *path,
         g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE, "No path supplied.");
         return -1;
     }
-    int fd = open (path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    int fd = open (path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) {
         g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
                      "Refusing to open '%s': %s", path,

@@ -22,16 +22,12 @@ set_otps_from_uris_full (const gchar *otpauth_uris, GSList **otps, OtpImportDiag
     gchar **uris = g_strsplit (otpauth_uris, "\n", -1);
     guint i = 0, uris_len = g_strv_length (uris);
     guint accepted_count = g_slist_length (*otps);
-    gchar *haystack = NULL;
-    if (uris_len > 0) {
-        for (; i < uris_len; i++) {
-            haystack = g_strrstr (uris[i], "otpauth");
-            if (haystack != NULL) {
-                parse_uri (haystack, &parsed, diagnostics, i, &accepted_count);
-            } else if (g_strstrip (uris[i])[0] != '\0' && uris[i][0] != '#') {
-                otp_import_diagnostics_add (diagnostics, i, _("Not an OTP URI."));
-            }
-        }
+    for (; i < uris_len; i++) {
+        const gchar *line = uris[i];
+        while (g_ascii_isspace (*line))
+            line++;
+        if (*line != '\0' && *line != '#')
+            parse_uri (line, &parsed, diagnostics, i, &accepted_count);
     }
     /* g_strsplit copied every line (secrets included) into ordinary heap.
      * Wipe those copies before releasing them, matching the project's wipe
@@ -50,20 +46,20 @@ set_otps_from_uris_full (const gchar *otpauth_uris, GSList **otps, OtpImportDiag
 gchar *
 get_otpauth_uri (json_t *obj)
 {
+    if (!otp_validate_token_object (obj, 0, NULL))
+        return NULL;
     const gchar *type = json_string_value (json_object_get (obj, "type"));
     const gchar *label = json_string_value (json_object_get (obj, "label"));
     const gchar *secret = json_string_value (json_object_get (obj, "secret"));
     const gchar *algo = json_string_value (json_object_get (obj, "algo"));
-    if (type == NULL || label == NULL || secret == NULL || algo == NULL) {
-        return g_strdup ("");
-    }
 
     GString *uri = g_string_new (NULL);
     g_string_append (uri, "otpauth://");
     const gchar *issuer = json_string_value (json_object_get (obj, "issuer"));
     // Steam tokens are TOTP with a Steam-specific alphabet; every reader keys
     // off the issuer, so the type in the URI is plain totp.
-    gboolean is_steam = (issuer != NULL && g_ascii_strcasecmp (issuer, "steam") == 0);
+    gboolean is_steam = (g_ascii_strcasecmp (type, "TOTP") == 0 &&
+                         issuer != NULL && g_ascii_strcasecmp (issuer, "steam") == 0);
     if (is_steam) {
         g_string_append (uri, "totp/");
     } else {
@@ -85,10 +81,13 @@ get_otpauth_uri (json_t *obj)
         g_string_append (uri, escaped_issuer);
         g_string_append_c (uri, ':');
     }
-    gchar *escaped_label = g_uri_escape_string (label, NULL, FALSE);
+    gchar *escaped_label = g_uri_escape_string (label ? label : "", NULL, FALSE);
     g_string_append (uri, escaped_label);
     g_string_append (uri, "?secret=");
-    g_string_append (uri, secret);
+    /* Stored Base32 may contain whitespace, including line breaks. */
+    for (const gchar *c = secret; *c != '\0'; c++)
+        if (!g_ascii_isspace (*c))
+            g_string_append_c (uri, *c);
 
     if (escaped_issuer != NULL) {
         g_string_append (uri, "&issuer=");
@@ -324,8 +323,9 @@ parse_uri (const gchar   *uri,
         }
     }
 
+    gboolean is_totp = g_str_equal (otp->type, "TOTP");
     const gchar *period = g_hash_table_lookup (params, "period");
-    if (invalid_field == NULL && period != NULL) {
+    if (invalid_field == NULL && is_totp && period != NULL) {
         gchar *endptr = NULL;
         gint64 v = g_ascii_strtoll (period, &endptr, 10);
         if (endptr == period || *endptr != '\0' || v < OTP_PERIOD_MIN || v > OTP_PERIOD_MAX)
@@ -345,9 +345,9 @@ parse_uri (const gchar   *uri,
             otp->digits = (guint32) v;
     }
     const gchar *counter = g_hash_table_lookup (params, "counter");
-    if (invalid_field == NULL && g_str_equal (otp->type, "HOTP") && counter == NULL)
+    if (invalid_field == NULL && !is_totp && counter == NULL)
         invalid_field = g_strdup (_("HOTP URI is missing its counter parameter."));
-    if (invalid_field == NULL && counter != NULL) {
+    if (invalid_field == NULL && !is_totp && counter != NULL) {
         gchar *endptr = NULL;
         gint64 v = g_ascii_strtoll (counter, &endptr, 10);
         if (endptr == counter || *endptr != '\0' || v < 0 ||

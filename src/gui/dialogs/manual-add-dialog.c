@@ -351,7 +351,7 @@ manual_add_dialog_new (DatabaseData      *db_data,
     adw_preferences_row_set_title (ADW_PREFERENCES_ROW (self->group_row), _("Group"));
     adw_preferences_group_add (ADW_PREFERENCES_GROUP (details_group), self->group_row);
 
-    self->secret_row = adw_entry_row_new ();
+    self->secret_row = adw_password_entry_row_new ();
     adw_preferences_row_set_title (ADW_PREFERENCES_ROW (self->secret_row), _("Secret (Base32) or otpauth:// URI"));
     gtk_widget_set_tooltip_text (self->secret_row,
         _("Paste the Base32 secret from your provider, or a full otpauth:// URI to autofill every field."));

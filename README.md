@@ -94,7 +94,9 @@ Search can include tokens from other databases. Filter groups with
 `group:<name>` or `#<name>`. Assign groups when adding or editing a token, or
 through its right-click menu. **Manage Groups** renames a group across its
 tokens or removes the group from them. Groups are preserved in Aegis,
-AuthenticatorPro, and 2FAS import/export.
+AuthenticatorPro, and 2FAS import/export. For Aegis vaults with multiple
+groups per token, OTPClient keeps the first group it can resolve and reports
+any memberships it could not retain.
 
 Use **Select** in the header bar to assign a group, export, or delete multiple
 tokens. Only checked tokens that are visible are acted on; bulk deletion can be

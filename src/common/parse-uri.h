@@ -9,6 +9,8 @@ G_BEGIN_DECLS
 void    set_otps_from_uris (const gchar  *otpauth_uris,
                             GSList      **otps);
 
+/* Returns an owned, newline-terminated URI containing the seed, or NULL if
+ * the record cannot be exported. Wipe the returned string after use. */
 gchar  *get_otpauth_uri    (json_t       *obj);
 
 GSList *get_otpauth_data   (const gchar  *path,
