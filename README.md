@@ -182,7 +182,7 @@ replace `otpclient-cli` with
 |--------|---------|
 | `--database` | Select a database by path or configured name. |
 | `--account`, `--issuer`, `--match-exact` | Select tokens by whole-field equality. Matching ignores ASCII case unless `--match-exact` is set. |
-| `--group` | Restrict `--show` to a group before generating codes. JSON and CSV results include the group. |
+| `--group` | Restrict `--show` to a group before generating codes. All output formats show assigned groups. |
 | `--show-next` | Also show the next TOTP. |
 | `--output={table,json,csv}` | Format `--show`, `--list`, or `--list-databases` output. |
 | `--import`, `--export`, `--type` | Import or export a migration backup; `--list-types` lists format identifiers. |

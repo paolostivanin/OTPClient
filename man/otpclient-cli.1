@@ -169,8 +169,9 @@ Output format for
 Accepted values:
 .BR table " (default), " json " or " csv .
 JSON output is a single document; CSV output starts with a header row.
-Prompts and diagnostics go to stderr. Show results in JSON and CSV include the group. HOTP counters are saved before output; the counter
-field contains the next unused counter, matching the GUI.
+Prompts and diagnostics go to stderr. All show formats display assigned groups.
+HOTP counters are saved before output. The counter field contains the next
+unused counter, matching the GUI.
 .PP
 Partial token imports report invalid and duplicate counts. Valid records are
 imported with exit status zero and warnings on stderr; entirely invalid input

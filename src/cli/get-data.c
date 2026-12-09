@@ -107,6 +107,9 @@ show_token (DatabaseData *db_data, const gchar *account, const gchar *issuer, co
                 g_string_append_printf (output, _("Account: %s | Issuer: %s\n"),
                                         account_name != NULL ? account_name : "",
                                         issuer_name != NULL ? issuer_name : "");
+                const gchar *group_name = json_string_value (json_object_get (row, "group"));
+                if (group_name != NULL && *group_name != '\0')
+                    g_string_append_printf (output, _("Group: %s\n"), group_name);
             }
             if (format != OUTPUT_FORMAT_CSV && json_object_get (row, "counter") != NULL) {
                 g_string_append_printf (output, _("Current HOTP: %s\n"), json_string_value (json_object_get (row, "current")));

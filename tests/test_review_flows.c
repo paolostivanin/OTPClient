@@ -332,19 +332,33 @@ test_cli_group_selection (void)
                            "--group", "work", "--output=json", NULL};
     g_autofree gchar *out = review_cli (&fixture, args, TRUE, &err);
     g_assert_cmpstr (err, ==, "");
-    g_free (err);
+    g_clear_pointer (&err, g_free);
     json_auto_t *rows = json_loads (out, 0, NULL);
     g_assert_cmpuint (json_array_size (rows), ==, 1);
     json_t *row = json_array_get (rows, 0);
     g_assert_cmpstr (json_string_value (json_object_get (row, "group")), ==, "Work");
     g_assert_cmpint (json_integer_value (json_object_get (row, "counter")), ==, 8);
+
+    const gchar *table_args[] = {"--show", "--issuer", "Example", "--group", "Work", NULL};
+    g_autofree gchar *table = review_cli (&fixture, table_args, TRUE, &err);
+    g_assert_cmpstr (err, ==, "");
+    g_assert_nonnull (strstr (table, "\nGroup: Work\n"));
+    g_clear_pointer (&err, g_free);
+
+    const gchar *csv_args[] = {"--show", "--issuer", "Example", "--group", "Work", "--output=csv", NULL};
+    g_autofree gchar *csv = review_cli (&fixture, csv_args, TRUE, &err);
+    g_assert_cmpstr (err, ==, "");
+    g_assert_true (g_str_has_prefix (csv, "type,account,issuer,current,validity_seconds,counter,next,group\n"));
+    g_assert_true (g_str_has_suffix (csv, ",10,,Work\n"));
+    g_free (err);
+
     DatabaseData *reader = database_data_new (fixture.path, DEFAULT_MEMLOCK_VALUE);
     reader->key = secure_strdup ("test-password");
     load_db (reader, &error);
     g_assert_no_error (error);
     for (guint i = 0; i < 2; i++) {
         json_t *token = json_array_get (reader->in_memory_json_data, i);
-        g_assert_cmpint (json_integer_value (json_object_get (token, "counter")), ==, i == 0 ? 0 : 8);
+        g_assert_cmpint (json_integer_value (json_object_get (token, "counter")), ==, i == 0 ? 0 : 10);
     }
     database_data_free (reader);
     review_fixture_clear (&fixture);
