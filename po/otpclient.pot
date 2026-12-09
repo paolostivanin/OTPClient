@@ -199,7 +199,7 @@ msgid_plural "%u selected"
 msgstr[0] ""
 msgstr[1] ""
 
-#: ../src/gui/otpclient-window.c:792 ../src/gui/dialogs/whats-new-dialog.c:175
+#: ../src/gui/otpclient-window.c:792 ../src/gui/dialogs/whats-new-dialog.c:140
 msgid "Done"
 msgstr ""
 
@@ -678,7 +678,7 @@ msgstr ""
 msgid "New group name"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:5309 ../src/gui/dialogs/whats-new-dialog.c:124
+#: ../src/gui/otpclient-window.c:5309
 #: ../src/gui/ui/window.ui:410
 msgid "Manage Groups"
 msgstr ""
@@ -1673,97 +1673,60 @@ msgid ""
 msgstr ""
 
 #: ../src/gui/dialogs/whats-new-dialog.c:101
-msgid "Tokens That Need Repair"
+msgid "Password Strength and Generation"
 msgstr ""
 
 #: ../src/gui/dialogs/whats-new-dialog.c:102
 msgid ""
-"A token the app cannot accept, such as one with an out-of-range digit count, "
-"is set aside so the rest of the database still opens. It used to get a "
-"single toast and nothing more.\n"
-"\n"
-"A banner now counts those tokens, and Review lets you repair or delete each "
-"one. A repair is validated before it replaces the preserved copy, and a "
-"failed repair changes nothing. Deleting asks first and cannot be undone, "
-"because the preserved token may be the only copy of its secret."
+"The dialogs for creating a database, changing its password, and making an "
+"encrypted export show password strength as you type. Use Generate Strong "
+"Password to fill in a new password. Save it somewhere you can retrieve it "
+"before you close the dialog."
 msgstr ""
 
-#: ../src/gui/dialogs/whats-new-dialog.c:113
-msgid "Select Several Tokens"
+#: ../src/gui/dialogs/whats-new-dialog.c:109
+msgid "Safer Database and Backup Writes"
 msgstr ""
 
-#: ../src/gui/dialogs/whats-new-dialog.c:114
+#: ../src/gui/dialogs/whats-new-dialog.c:110
 msgid ""
-"Choose Select in the header bar to show a checkbox on every row. Checked "
-"tokens can be assigned to a group, exported, or deleted, and a bulk delete "
-"can be undone from its toast.\n"
+"Choose an unused filename when creating a database. Your open database stays "
+"available if opening or creating another one fails.\n"
 "\n"
-"Only checked tokens you can see are affected: changing the search or the "
-"group filter unchecks the ones it hides. Tokens from other databases that "
-"appear in search results are read-only."
+"Backups and exports replace an existing file after the write succeeds. "
+"Changing the database password or key derivation settings also protects the "
+"managed backup with the new settings."
 msgstr ""
 
-#: ../src/gui/dialogs/whats-new-dialog.c:125
+#: ../src/gui/dialogs/whats-new-dialog.c:118
+msgid "Import and Restore"
+msgstr ""
+
+#: ../src/gui/dialogs/whats-new-dialog.c:119
 msgid ""
-"Manage Groups, in the main menu, renames a group across all its tokens at "
-"once, or removes the group from them. The tokens themselves are kept.\n"
-"\n"
-"Searching with the “group:” prefix now matches every group whose name "
-"contains the text, so group:wo finds Work and Workshop alike. When nothing "
-"matches, Clear Filters resets the search and the group."
+"You can restore a backup from Settings even when no database is open. The "
+"import preview counts skipped Google migration entries once and reports "
+"Aegis group memberships that could not be kept. Use the eye button to reveal "
+"a seed when adding a token manually."
 msgstr ""
 
-#: ../src/gui/dialogs/whats-new-dialog.c:135
-msgid "Preview Before Importing"
+#: ../src/gui/dialogs/whats-new-dialog.c:127
+msgid "Find the Right Token"
 msgstr ""
 
-#: ../src/gui/dialogs/whats-new-dialog.c:136
+#: ../src/gui/dialogs/whats-new-dialog.c:128
 msgid ""
-"Choosing a file now lists what it contains before anything is added. Exact "
-"duplicates are unchecked and skipped. A token with the same issuer and "
-"account but a different secret is flagged, so you can decide whether it "
-"replaces the old one or is a second account.\n"
-"\n"
-"Uncheck anything you do not want, then choose Import Selected. Entries the "
-"source file could not provide are listed with the reason."
+"Desktop search results now show the issuer and database name. On the command "
+"line, add --group to a show command to filter results by group before "
+"generating codes."
 msgstr ""
 
-#: ../src/gui/dialogs/whats-new-dialog.c:147
-msgid "Work Stays in the Background"
-msgstr ""
-
-#: ../src/gui/dialogs/whats-new-dialog.c:148
-msgid ""
-"Reading a backup, writing an export, and changing the database password or "
-"key-derivation settings no longer freeze the window while they run.\n"
-"\n"
-"While a password or key-derivation change runs, the token actions are "
-"disabled, and the app stays open until it finishes. A password change "
-"reports how it ended, and one that finishes after the app has locked still "
-"updates the system keyring."
-msgstr ""
-
-#: ../src/gui/dialogs/whats-new-dialog.c:158
-msgid "Stricter OTP Links"
-msgstr ""
-
-#: ../src/gui/dialogs/whats-new-dialog.c:159
-msgid ""
-"An otpauth:// link is now checked field by field. An HOTP link with no "
-"counter, an unsupported algorithm, or a digit count, period or counter out "
-"of range is refused with the reason, instead of being imported with a "
-"default value.\n"
-"\n"
-"This applies to scanned QR codes, links pasted into Add Token, and imports. "
-"A token that is refused can still be added by hand from its secret."
-msgstr ""
-
-#: ../src/gui/dialogs/whats-new-dialog.c:177
-#: ../src/gui/dialogs/whats-new-dialog.c:297
+#: ../src/gui/dialogs/whats-new-dialog.c:142
+#: ../src/gui/dialogs/whats-new-dialog.c:262
 msgid "Next"
 msgstr ""
 
-#: ../src/gui/dialogs/whats-new-dialog.c:282
+#: ../src/gui/dialogs/whats-new-dialog.c:247
 msgid "Back"
 msgstr ""
 

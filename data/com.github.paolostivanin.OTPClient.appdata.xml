@@ -95,17 +95,17 @@
   </content_rating>
 
   <releases>
-    <release version="5.3.4" date="2026-12-04">
+    <release version="5.4.0" date="2026-12-09">
       <description>
-        <p>Small release. New database passwords are now rated for strength and can be generated, and creating a database never replaces a file that is already there. Building now needs zxcvbn-c 2.5 or newer. There is no on-disk format change; existing databases open unchanged.</p>
+        <p>OTPClient 5.4.0 adds password strength feedback and a password generator, group filtering in the CLI, and safer database and backup handling. Building now requires zxcvbn-c 2.5 or newer.</p>
         <ul>
-          <li>NEW: the new-database, change-password and export dialogs show a strength bar with a hint and a "Generate Strong Password" button. A very weak database password needs "Use Anyway", which approves only the value it was raised for. Exports only warn, and unlocking is unchanged</li>
-          <li>NEW: on the command line, the password of a new database is asked twice on a terminal and must match, so a typo in --import onto a missing database no longer creates a database nobody can open. A weak password prints a warning</li>
-          <li>FIX: creating a database replaced a file that another process had created at the same path in the meantime. It now fails if anything exists there, including a dangling symlink</li>
-          <li>FIX: on the command line, a new-database password line over 511 bytes or with a NUL byte is refused instead of cut, which let two different entries match. An import file that cannot be read no longer leaves a database behind</li>
-          <li>FIX: the unlock dialog reopened as if the password were wrong when loading failed for another reason, such as a GIO error with the same numeric code as a bad tag</li>
-          <li>FIX: a dialog closed during a database operation let GTK move focus to a header button. Focus now goes back to the token list, and an empty new or opened database leaves the "no database" page</li>
-          <li>TEST: the strength buckets, the generator, each way of publishing a new database, a file appearing right before publish, and the real dialogs are covered, with animations on and off and under ASan</li>
+          <li>New database, change password, and export dialogs show password strength, give feedback, and can generate a strong password. A very weak database password requires confirmation. The CLI confirms new database passwords on a terminal and rejects overlong passwords and passwords containing a NUL byte</li>
+          <li>Creating a database requires an unused destination. The CLI prepares a first import before creating its database. Failed open and create operations keep the current database available in the GUI</li>
+          <li>Backups and token exports replace their destinations only after a successful write. Password and key derivation changes protect the managed backup with the new settings. Legacy databases upgrade on their next save</li>
+          <li>The CLI can filter codes by group and show assigned groups in all output formats. Password prompts go to stderr, explicit password files take priority over the keyring, and explicit export directories must be accessible</li>
+          <li>The GUI masks token seeds until revealed, keeps Restore available with no database open, and counts skipped Google migration entries once. Unlock errors identify incorrect passwords, and keyboard focus returns to the token list after database operations</li>
+          <li>Encrypted Aegis exports use a separate random vault key. Aegis imports retain the first resolvable group per token and report omitted memberships. OTP URI handling also supports issuer-only entries</li>
+          <li>Desktop search results show issuer and database context. Changing search or keyring settings or the configured databases invalidates pending results</li>
         </ul>
       </description>
     </release>

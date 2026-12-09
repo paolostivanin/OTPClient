@@ -97,72 +97,37 @@ static const PageInfo welcome_pages[] = {
 
 static const PageInfo whats_new_pages[] = {
     {
-        "dialog-warning-symbolic",
-        N_("Tokens That Need Repair"),
-        N_("A token the app cannot accept, such as one with an out-of-range "
-           "digit count, is set aside so the rest of the database still "
-           "opens. It used to get a single toast and nothing more.\n\n"
-           "A banner now counts those tokens, and Review lets you repair or "
-           "delete each one. A repair is validated before it replaces the "
-           "preserved copy, and a failed repair changes nothing. Deleting "
-           "asks first and cannot be undone, because the preserved token "
-           "may be the only copy of its secret.")
+        "security-high-symbolic",
+        N_("Password Strength and Generation"),
+        N_("The dialogs for creating a database, changing its password, "
+           "and making an encrypted export show password strength as you type. "
+           "Use Generate Strong Password to fill in a new password. Save it "
+           "somewhere you can retrieve it before you close the dialog.")
     },
     {
-        "edit-select-all-symbolic",
-        N_("Select Several Tokens"),
-        N_("Choose Select in the header bar to show a checkbox on every "
-           "row. Checked tokens can be assigned to a group, exported, or "
-           "deleted, and a bulk delete can be undone from its toast.\n\n"
-           "Only checked tokens you can see are affected: changing the "
-           "search or the group filter unchecks the ones it hides. Tokens "
-           "from other databases that appear in search results are "
-           "read-only.")
-    },
-    {
-        "folder-symbolic",
-        N_("Manage Groups"),
-        N_("Manage Groups, in the main menu, renames a group across all its "
-           "tokens at once, or removes the group from them. The tokens "
-           "themselves are kept.\n\n"
-           "Searching with the \u201cgroup:\u201d prefix now matches every "
-           "group whose name contains the text, so group:wo finds Work and "
-           "Workshop alike. When nothing matches, Clear Filters resets the "
-           "search and the group.")
+        "document-save-symbolic",
+        N_("Safer Database and Backup Writes"),
+        N_("Choose an unused filename when creating a database. Your open "
+           "database stays available if opening or creating another one fails.\n\n"
+           "Backups and exports replace an existing file after the write "
+           "succeeds. Changing the database password or key derivation "
+           "settings also protects the managed backup with the new settings.")
     },
     {
         "folder-download-symbolic",
-        N_("Preview Before Importing"),
-        N_("Choosing a file now lists what it contains before anything is "
-           "added. Exact duplicates are unchecked and skipped. A token with "
-           "the same issuer and account but a different secret is flagged, "
-           "so you can decide whether it replaces the old one or is a "
-           "second account.\n\n"
-           "Uncheck anything you do not want, then choose Import Selected. "
-           "Entries the source file could not provide are listed with the "
-           "reason.")
+        N_("Import and Restore"),
+        N_("You can restore a backup from Settings even when no database "
+           "is open. The import preview counts skipped Google migration "
+           "entries once and reports Aegis group memberships that could "
+           "not be kept. Use the eye button to reveal a seed when adding "
+           "a token manually.")
     },
     {
-        "system-run-symbolic",
-        N_("Work Stays in the Background"),
-        N_("Reading a backup, writing an export, and changing the database "
-           "password or key-derivation settings no longer freeze the window "
-           "while they run.\n\n"
-           "While a password or key-derivation change runs, the token "
-           "actions are disabled, and the app stays open until it finishes. "
-           "A password change reports how it ended, and one that finishes "
-           "after the app has locked still updates the system keyring.")
-    },
-    {
-        "dialog-information-symbolic",
-        N_("Stricter OTP Links"),
-        N_("An otpauth:// link is now checked field by field. An HOTP link "
-           "with no counter, an unsupported algorithm, or a digit count, "
-           "period or counter out of range is refused with the reason, "
-           "instead of being imported with a default value.\n\n"
-           "This applies to scanned QR codes, links pasted into Add Token, "
-           "and imports. A token that is refused can still be added by "
-           "hand from its secret.")
+        "system-search-symbolic",
+        N_("Find the Right Token"),
+        N_("Desktop search results now show the issuer and database name. "
+           "On the command line, add --group to a show command to filter "
+           "results by group before generating codes.")
     },
 };
 

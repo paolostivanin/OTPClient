@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: OTPClient\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-20 10:42+0200\n"
+"POT-Creation-Date: 2026-12-09 16:35+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -35,138 +35,139 @@ msgid "Show a token for a given account."
 msgstr ""
 
 #: ../src/cli/main.c:55
-msgid "Account name (to be used with --show, mandatory)"
+msgid "Account name to match with --show"
 msgstr ""
 
 #: ../src/cli/main.c:56
-msgid "Issuer (to be used with --show, optional)"
+msgid "Issuer to match with --show"
 msgstr ""
 
 #: ../src/cli/main.c:57
-msgid ""
-"Match exactly the provided account/issuer (to be used with --show, optional)"
+msgid "Restrict --show to tokens in this group."
 msgstr ""
 
 #: ../src/cli/main.c:58
-msgid "Show also next OTP (to be used with --show, optional)"
+msgid "Use case-sensitive equality for the account, issuer and group"
 msgstr ""
 
 #: ../src/cli/main.c:59
-msgid "List all accounts and issuers for a given database."
+msgid "Show also next OTP (to be used with --show, optional)"
 msgstr ""
 
 #: ../src/cli/main.c:60
-msgid "List all known databases from the configuration."
+msgid "List all accounts and issuers for a given database."
 msgstr ""
 
 #: ../src/cli/main.c:61
-msgid "List supported import/export types."
+msgid "List all known databases from the configuration."
 msgstr ""
 
 #: ../src/cli/main.c:62
-msgid "Import a database."
+msgid "List supported import/export types."
 msgstr ""
 
 #: ../src/cli/main.c:63
+msgid "Import a database."
+msgstr ""
+
+#: ../src/cli/main.c:64
 msgid "Export a database."
 msgstr ""
 
-#: ../src/cli/main.c:65
-msgid "File to import (to be used with --import, mandatory)."
+#: ../src/cli/main.c:66
+msgid "Token import file, or settings file to read or write."
 msgstr ""
 
 #: ../src/cli/main.c:67
-msgid ""
-"The output directory (defaults to the user's home. To be used with --export, "
-"optional)"
+msgid "Directory for token exports"
+msgstr ""
+
+#: ../src/cli/main.c:68
+msgid "Read the database password from a file and bypass the keyring."
 msgstr ""
 
 #: ../src/cli/main.c:69
-msgid "(optional) Read database password from a file instead of stdin."
-msgstr ""
-
-#: ../src/cli/main.c:70
 msgid "Export application settings as JSON."
 msgstr ""
 
-#: ../src/cli/main.c:71
+#: ../src/cli/main.c:70
 msgid "Import application settings from a JSON file (requires --file)."
 msgstr ""
 
-#: ../src/cli/main.c:72
+#: ../src/cli/main.c:71
 msgid ""
 "Output format for --show, --list, --list-databases: table (default), json, "
 "csv."
 msgstr ""
 
-#: ../src/cli/main.c:73
+#: ../src/cli/main.c:72
 msgid "Show the program version."
 msgstr ""
 
-#: ../src/cli/main.c:78
+#: ../src/cli/main.c:77
 msgid ""
 "- Highly secure and easy to use OTP client that supports both TOTP and HOTP"
 msgstr ""
 
-#: ../src/cli/main.c:176 ../src/cli/main.c:209
+#: ../src/cli/main.c:175 ../src/cli/main.c:208
 #, c-format
 msgid "Error: %s\n"
 msgstr ""
 
-#: ../src/cli/main.c:183
+#: ../src/cli/main.c:182
 #, c-format
 msgid "Error writing file: %s\n"
 msgstr ""
 
-#: ../src/cli/main.c:189
+#: ../src/cli/main.c:188
 #, c-format
 msgid "Settings exported to: %s\n"
 msgstr ""
 
-#: ../src/cli/main.c:202
+#: ../src/cli/main.c:201
 #, c-format
 msgid "Error reading file: %s\n"
 msgstr ""
 
-#: ../src/cli/main.c:216
+#: ../src/cli/main.c:215
 msgid "Settings imported successfully.\n"
 msgstr ""
 
-#: ../src/cli/main.c:224
+#: ../src/cli/main.c:223
 msgid ""
 "Startup settings were imported but not applied yet; they take effect the "
 "next time the graphical app runs.\n"
 msgstr ""
 
-#: ../src/cli/main.c:233
+#: ../src/cli/main.c:232
 msgid ""
 "Couldn't get the memlock value, therefore secure memory cannot be allocated. "
 "Please have a look at the following page before re-running OTPClient:https://"
 "github.com/paolostivanin/OTPClient/wiki/Secure-Memory-Limitations"
 msgstr ""
 
-#: ../src/cli/main.c:242
+#: ../src/cli/main.c:241
 #, c-format
 msgid "Error while initializing GCrypt: %s\n"
 msgstr ""
 
-#: ../src/cli/main.c:294
+#: ../src/cli/main.c:293
 #, c-format
 msgid "Unknown --output value '%s'. Expected: table, json, csv.\n"
 msgstr ""
 
-#: ../src/cli/main.c:298
+#: ../src/cli/main.c:297
 msgid ""
 "The --output option only applies to --show, --list, or --list-databases.\n"
 msgstr ""
 
-#: ../src/cli/main.c:305
+#: ../src/cli/main.c:304
 msgid ""
 "Please provide one action (--show, --list, --list-databases, --import, --"
 "export, --export-settings, --import-settings, or --list-types).\n"
 msgstr ""
 
-#: ../src/cli/main.c:310
+#: ../src/cli/main.c:309
 msgid "Please provide only one action at a time.\n"
 msgstr ""
 
@@ -174,68 +175,73 @@ msgstr ""
 msgid "Please provide at least the account or issuer option.\n"
 msgstr ""
 
-#: ../src/cli/main.c:328
+#: ../src/cli/main.c:329
 msgid ""
-"The account/issuer filters and matching options can only be used with --"
-"show.\n"
+"The account, issuer and group filters and matching options can only be used "
+"with --show.\n"
 msgstr ""
 
-#: ../src/cli/main.c:335
+#: ../src/cli/main.c:336
 msgid "Please provide a file to import settings from (--file).\n"
 msgstr ""
 
-#: ../src/cli/main.c:347
+#: ../src/cli/main.c:348
 msgid "Please provide an import type.\n"
 msgstr ""
 
-#: ../src/cli/main.c:351
+#: ../src/cli/main.c:352
 msgid "Please provide a valid import type (see --help).\n"
 msgstr ""
 
-#: ../src/cli/main.c:355
+#: ../src/cli/main.c:356
 msgid "Please provide a file to import.\n"
 msgstr ""
 
-#: ../src/cli/main.c:362
+#: ../src/cli/main.c:363
 msgid "Please provide an export type (see --help).\n"
 msgstr ""
 
-#: ../src/cli/main.c:366
+#: ../src/cli/main.c:367
 msgid "Please provide a valid export type.\n"
 msgstr ""
 
-#: ../src/cli/main.c:377
+#: ../src/cli/main.c:374
 msgid "The --type option can only be used with --import or --export.\n"
 msgstr ""
 
-#: ../src/cli/main.c:383
+#: ../src/cli/main.c:379
 msgid ""
 "The --file option can only be used with --import, --import-settings, or --"
 "export-settings.\n"
 msgstr ""
 
-#: ../src/cli/main.c:388
+#: ../src/cli/main.c:383
 msgid "The --output-dir option can only be used with --export.\n"
 msgstr ""
 
-#: ../src/cli/main.c:420
+#: ../src/cli/main.c:413
 #, c-format
 msgid "Supported types: %s\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:71
+#: ../src/cli/exec-action.c:119
 msgid "Failed to serialize the database list to JSON."
 msgstr ""
 
-#: ../src/cli/exec-action.c:94
+#: ../src/cli/exec-action.c:142
 msgid "No databases found in the configuration.\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:97
+#: ../src/cli/exec-action.c:145
 msgid "Known databases:\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:113
+#: ../src/cli/exec-action.c:161
+#, c-format
+msgid "Cannot access database directory '%s': %s\n"
+msgstr ""
+
+#: ../src/cli/exec-action.c:171
 #, c-format
 msgid ""
 "Your system's secure memory limit (memlock: %d bytes) is not enough to "
@@ -247,254 +253,314 @@ msgid ""
 "OTPClient cannot change automatically."
 msgstr ""
 
-#: ../src/cli/exec-action.c:130
+#: ../src/cli/exec-action.c:188
 #, c-format
 msgid "Refusing to open password file '%s': it is a symbolic link.\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:132
+#: ../src/cli/exec-action.c:190
 #, c-format
 msgid "Failed to open password file '%s': %s\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:138
+#: ../src/cli/exec-action.c:196
 #, c-format
 msgid "Failed to stat password file '%s': %s\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:143
+#: ../src/cli/exec-action.c:201
 #, c-format
 msgid "Refusing to open password file '%s': not a regular file.\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:148
+#: ../src/cli/exec-action.c:206
 #, c-format
 msgid ""
 "Refusing to open password file '%s': mode %04o is readable or writable by "
 "group/other. Run `chmod 600 %s` and retry.\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:174
+#: ../src/cli/exec-action.c:234
+#, c-format
+msgid "Cannot read the file to import: %s\n"
+msgstr ""
+
+#: ../src/cli/exec-action.c:249
 #, c-format
 msgid ""
 "Warning: secret service lookup failed: %s\n"
 "Falling back to interactive password prompt.\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:192
-msgid ""
-"Couldn't allocate secure memory for the password. Please increase your "
-"memlock limit (see the secure memory wiki page)."
+#: ../src/cli/exec-action.c:258
+msgid "Couldn't allocate secure memory for the password."
 msgstr ""
 
-#: ../src/cli/exec-action.c:201
+#: ../src/cli/exec-action.c:266 ../src/cli/exec-action.c:283
 msgid "Type the DB decryption password: "
 msgstr ""
 
-#: ../src/cli/exec-action.c:203
-msgid "No password provided, exiting."
+#: ../src/cli/exec-action.c:282
+msgid "The saved password did not unlock this database."
 msgstr ""
 
-#: ../src/cli/exec-action.c:216
-msgid "Database file does not exist. Creating a new database...\n"
-msgstr ""
-
-#: ../src/cli/exec-action.c:219
-#, c-format
-msgid "Error while creating new database: %s\n"
-msgstr ""
-
-#: ../src/cli/exec-action.c:224
-#, c-format
-msgid "Database '%s' created successfully.\n"
-msgstr ""
-
-#: ../src/cli/exec-action.c:225
-msgid ""
-"\n"
-"ATTENTION: if you want to use this database by default, you must update the "
-"config file accordingly.\n"
-"\n"
-msgstr ""
-
-#: ../src/cli/exec-action.c:230
+#: ../src/cli/exec-action.c:290
 msgid "Incorrect password."
 msgstr ""
 
-#: ../src/cli/exec-action.c:232
-msgid "Error while loading the database: "
+#: ../src/cli/exec-action.c:292
+#, c-format
+msgid "Error while loading the database: %s\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:242
+#: ../src/cli/exec-action.c:299
 #, c-format
 msgid "Warning: %u token could not be loaded and was skipped.\n"
 msgid_plural "Warning: %u tokens could not be loaded and were skipped.\n"
 msgstr[0] ""
 msgstr[1] ""
 
-#: ../src/cli/exec-action.c:262
-#, c-format
-msgid "Warning: failed to store password under db_path: %s\n"
-msgstr ""
-
-#: ../src/cli/exec-action.c:263 ../src/cli/exec-action.c:281
-msgid "unknown error"
-msgstr ""
-
-#: ../src/cli/exec-action.c:280
+#: ../src/cli/exec-action.c:317
 #, c-format
 msgid "Warning: failed to store the password in the secret service: %s\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:299
-#, c-format
-msgid "%s doesn't exist or is not a valid file.\n"
-msgstr ""
-
-#: ../src/cli/exec-action.c:305
-msgid "Type the password for the file you want to import: "
-msgstr ""
-
-#: ../src/cli/exec-action.c:317
-msgid ""
-"An error occurred while importing, so nothing has been added to the database."
-msgstr ""
-
-#: ../src/cli/exec-action.c:320
-msgid " The error is: "
-msgstr ""
-
-#: ../src/cli/exec-action.c:339
-#, c-format
-msgid "Error while updating the database: %s\n"
+#: ../src/cli/exec-action.c:318 ../src/cli/exec-action.c:371
+msgid "unknown error"
 msgstr ""
 
 #: ../src/cli/exec-action.c:345
+msgid "Type the password for the file you want to import: "
+msgstr ""
+
+#: ../src/cli/exec-action.c:359
+msgid "No valid tokens were found in the import file."
+msgstr ""
+
+#: ../src/cli/exec-action.c:370
+#, c-format
+msgid "Error while importing tokens into the database: %s\n"
+msgstr ""
+
+#: ../src/cli/exec-action.c:376
+#, c-format
+msgid "Database '%s' created successfully.\n"
+msgstr ""
+
+#: ../src/cli/exec-action.c:379
 msgid ""
 "Import completed with skipped invalid entries. Review the warnings before "
 "removing your original tokens."
 msgstr ""
 
-#: ../src/cli/exec-action.c:346
+#: ../src/cli/exec-action.c:380
 #, c-format
 msgid "Data successfully imported. Added: %u, duplicates: %u, invalid: %u.\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:358
-msgid ""
-"Note: --output-dir is ignored in the Flatpak build; the export is saved into "
-"the app's data directory.\n"
-msgstr ""
-
-#: ../src/cli/exec-action.c:363
+#: ../src/cli/exec-action.c:395
 #, c-format
-msgid ""
-"%s is not a directory or the folder doesn't exist. The output will be saved "
-"into the HOME directory.\n"
+msgid "Export directory '%s' does not exist or is inaccessible.\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:375 ../src/cli/exec-action.c:386
-#: ../src/cli/exec-action.c:397
+#: ../src/cli/exec-action.c:415
+#, c-format
+msgid "Unsupported export format '%s'.\n"
+msgstr ""
+
+#: ../src/cli/exec-action.c:420
+msgid ""
+"The export destination is the active database. Choose another directory."
+msgstr ""
+
+#: ../src/cli/exec-action.c:425
 msgid "Type the export encryption password: "
 msgstr ""
 
-#: ../src/cli/exec-action.c:408
+#: ../src/cli/exec-action.c:433
 #, c-format
 msgid "An error occurred while exporting the data: %s\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:414
+#: ../src/cli/exec-action.c:436
 #, c-format
 msgid "Data successfully exported to: %s\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:416
-msgid "Option not recognized: "
-msgstr ""
-
-#: ../src/cli/exec-action.c:455
+#: ../src/cli/exec-action.c:467
 #, c-format
 msgid "Database '%s' not found in the known database list.\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:463
+#: ../src/cli/exec-action.c:475
 #, c-format
 msgid "Database file/location (%s) does not exist.\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:472
+#: ../src/cli/exec-action.c:484
 msgid "Type the absolute path to the database: "
 msgstr ""
 
-#: ../src/cli/exec-action.c:477
+#: ../src/cli/exec-action.c:488
+msgid "Could not read the database path from standard input."
+msgstr ""
+
+#: ../src/cli/exec-action.c:495
 msgid "Couldn't get db path from stdin"
 msgstr ""
 
-#: ../src/cli/exec-action.c:485
+#: ../src/cli/exec-action.c:503
 msgid "The database path must be a non-empty absolute path."
 msgstr ""
 
-#: ../src/cli/exec-action.c:490
+#: ../src/cli/exec-action.c:508
 #, c-format
 msgid "File '%s' does not exist\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:572
+#: ../src/cli/exec-action.c:526
+msgid "Choose a password for the new database: "
+msgstr ""
+
+#: ../src/cli/exec-action.c:532
+msgid "Confirm the password: "
+msgstr ""
+
+#: ../src/cli/exec-action.c:538
+msgid "Passwords do not match."
+msgstr ""
+
+#: ../src/cli/exec-action.c:551
+msgid ""
+"Warning: this password is very weak. Anyone who gets a copy of the database "
+"file could guess it quickly."
+msgstr ""
+
+#: ../src/cli/exec-action.c:554
+msgid ""
+"Warning: this password is weak. Anyone who gets a copy of the database file "
+"could eventually guess it."
+msgstr ""
+
+#: ../src/cli/exec-action.c:561
+#, c-format
+msgid "Tip: %s.\n"
+msgstr ""
+
+#: ../src/cli/exec-action.c:575
+msgid "Secure memory is exhausted"
+msgstr ""
+
+#: ../src/cli/exec-action.c:662
 #, c-format
 msgid "Failed to read the password: %s\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:577
+#: ../src/cli/exec-action.c:669
+#, c-format
+msgid "The password is longer than %zu bytes. Choose a shorter one.\n"
+msgstr ""
+
+#: ../src/cli/exec-action.c:676
+msgid "The password contains a NUL byte, which is not allowed."
+msgstr ""
+
+#: ../src/cli/exec-action.c:681
 #, c-format
 msgid "Warning: password was truncated at %zu bytes.\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:581
+#: ../src/cli/exec-action.c:685
 msgid "Empty password not allowed"
 msgstr ""
 
-#: ../src/cli/get-data.c:36
+#: ../src/cli/get-data.c:38
 msgid "Invalid token"
 msgstr ""
 
-#: ../src/cli/get-data.c:62
+#: ../src/cli/get-data.c:65
 msgid "Failed to save HOTP counters"
 msgstr ""
 
-#: ../src/cli/get-data.c:104
+#: ../src/cli/get-data.c:107
 #, c-format
 msgid "Account: %s | Issuer: %s\n"
 msgstr ""
 
-#: ../src/cli/get-data.c:109
+#: ../src/cli/get-data.c:112
+#, c-format
+msgid "Group: %s\n"
+msgstr ""
+
+#: ../src/cli/get-data.c:115
 #, c-format
 msgid "Current HOTP: %s\n"
 msgstr ""
 
-#: ../src/cli/get-data.c:113
+#: ../src/cli/get-data.c:119
 #, c-format
 msgid "Current TOTP (valid for %d more second): %s\n"
 msgid_plural "Current TOTP (valid for %d more seconds): %s\n"
 msgstr[0] ""
 msgstr[1] ""
 
-#: ../src/cli/get-data.c:116
+#: ../src/cli/get-data.c:122
 #, c-format
 msgid "Next TOTP: %s\n"
 msgstr ""
 
-#: ../src/cli/get-data.c:123
+#: ../src/cli/get-data.c:129
 msgid "No matching token found."
 msgstr ""
 
-#: ../src/cli/get-data.c:175
+#: ../src/cli/get-data.c:181
 msgid "Account | Issuer | Group\n"
 msgstr ""
 
-#: ../src/cli/get-data.c:209
+#: ../src/cli/get-data.c:215
 msgid "Invalid TOTP time or period."
 msgstr ""
 
-#: ../src/cli/get-data.c:220
+#: ../src/cli/get-data.c:226
 msgid "Failed to generate TOTP."
+msgstr ""
+
+#: ../src/common/password-strength.c:73 ../src/common/password-strength.c:87
+msgid "Avoid repeated characters or words"
+msgstr ""
+
+#: ../src/common/password-strength.c:80
+msgid "Avoid common words and names, even with letters swapped for symbols"
+msgstr ""
+
+#: ../src/common/password-strength.c:82
+msgid "Avoid keyboard patterns like qwerty"
+msgstr ""
+
+#: ../src/common/password-strength.c:85
+msgid "Avoid dates and years"
+msgstr ""
+
+#: ../src/common/password-strength.c:89
+msgid "Avoid sequences like abc or 123"
+msgstr ""
+
+#: ../src/common/password-strength.c:209 ../src/common/password-strength.c:277
+msgid "Use a longer password"
+msgstr ""
+
+#: ../src/common/password-strength.c:287
+msgid "Very weak"
+msgstr ""
+
+#: ../src/common/password-strength.c:289
+msgid "Weak"
+msgstr ""
+
+#: ../src/common/password-strength.c:291
+msgid "Good"
+msgstr ""
+
+#: ../src/common/password-strength.c:293
+msgid "Strong"
 msgstr ""
