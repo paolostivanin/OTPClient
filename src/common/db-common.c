@@ -1458,7 +1458,9 @@ set_token_groups_mutation (json_t *candidate, gpointer user_data, GError **err)
     for (guint i = 0; i < indices->len; i++) {
         guint index = g_array_index (indices, guint, i);
         json_t *token = json_array_get (candidate, index);
-        if (ctx->group != NULL) {
+        /* An empty name means "no group", stored as no key at all, the same
+         * as removing the token from its group. */
+        if (ctx->group != NULL && ctx->group[0] != '\0') {
             if (json_object_set_new (token, "group", json_string (ctx->group)) != 0) {
                 g_array_unref (indices);
                 g_set_error_literal (err, G_IO_ERROR, G_IO_ERROR_NO_SPACE,

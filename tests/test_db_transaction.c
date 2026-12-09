@@ -1173,6 +1173,32 @@ test_open_without_snapshot (void)
     cleanup_db_data (db, dir, path);
 }
 
+/* Setting the empty group removes the key, like removing the token from its
+ * group, rather than storing "group": "". */
+static void
+test_empty_group_removes_key (void)
+{
+    gchar *dir, *path;
+    GError *err = NULL;
+    DatabaseData *db = make_db_data (&dir, &path);
+    update_db (db, &err);
+    g_assert_no_error (err);
+    g_autoptr (GArray) indices = g_array_new (FALSE, FALSE, sizeof (guint));
+    guint first = 0;
+    g_array_append_val (indices, first);
+
+    g_assert_true (db_set_tokens_group (db, indices, "Work", &err));
+    g_assert_no_error (err);
+    json_t *token = json_array_get (db->in_memory_json_data, 0);
+    g_assert_cmpstr (json_string_value (json_object_get (token, "group")), ==, "Work");
+
+    g_assert_true (db_set_tokens_group (db, indices, "", &err));
+    g_assert_no_error (err);
+    token = json_array_get (db->in_memory_json_data, 0);
+    g_assert_null (json_object_get (token, "group"));
+    cleanup_db_data (db, dir, path);
+}
+
 /* finish_staged_file accepts a NULL error and still publishes. */
 static void
 test_finish_staged_file_null_error (void)
@@ -1380,6 +1406,7 @@ main (int argc, char **argv)
     g_test_add_func ("/db-transaction/kdf-cache-tracks-parameters", test_kdf_cache_tracks_parameters);
     g_test_add_func ("/db-transaction/open-without-snapshot", test_open_without_snapshot);
     g_test_add_func ("/db-transaction/finish-staged-null-error", test_finish_staged_file_null_error);
+    g_test_add_func ("/db-transaction/empty-group-removes-key", test_empty_group_removes_key);
     g_test_add_func ("/db-transaction/stale-snapshot", test_stale_snapshot_rejected);
     g_test_add_func ("/db-transaction/backup-copy-preservation", test_backup_copy_preserves_files);
     g_test_add_func ("/db-transaction/moved-during-backup", test_database_moved_while_copying_backup);

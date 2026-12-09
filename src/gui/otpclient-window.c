@@ -5893,7 +5893,8 @@ on_database_password_received (const gchar  *current_password,
         return TRUE;
     }
     if (window_database_is_unavailable (self)) {
-        *error_message = g_strdup (_("Please wait for the current database operation to finish."));
+        if (error_message != NULL)
+            *error_message = g_strdup (_("Please wait for the current database operation to finish."));
         return FALSE;
     }
 
@@ -5903,7 +5904,8 @@ on_database_password_received (const gchar  *current_password,
     db_data->key = secure_strdup (password);
     if (db_data->key == NULL) {
         database_data_free (db_data);
-        *error_message = g_strdup (_("Secure memory is exhausted"));
+        if (error_message != NULL)
+            *error_message = g_strdup (_("Secure memory is exhausted"));
         return FALSE;
     }
 
@@ -5915,9 +5917,10 @@ on_database_password_received (const gchar  *current_password,
     if (err != NULL) {
         gboolean retry_password = !ctx->create &&
             g_error_matches (err, bad_tag_gquark (), BAD_TAG_ERRCODE);
-        if (retry_password)
-            *error_message = g_strdup (_("The database password was incorrect. Please try again."));
-        else if (ctx->create)
+        if (retry_password) {
+            if (error_message != NULL)
+                *error_message = g_strdup (_("The database password was incorrect. Please try again."));
+        } else if (ctx->create)
             show_error_toast (self, _("Could not create database: %s"), err->message);
         else
             show_error_toast (self, _("Could not open database: %s"), err->message);
@@ -6284,9 +6287,30 @@ on_remove_dialog_response (AdwAlertDialog  *dialog,
     gboolean was_primary = (g_strcmp0 (database_entry_get_path (entry),
                                       primary_path) == 0);
 
+    OTPClientApplication *app = OTPCLIENT_APPLICATION (
+        gtk_window_get_application (GTK_WINDOW (self)));
+    DatabaseData *active = app != NULL ? otpclient_application_get_db_data (app) : NULL;
+    gboolean removing_active = active != NULL &&
+        g_strcmp0 (active->db_path, database_entry_get_path (entry)) == 0;
+
     g_signal_handlers_block_by_func (self->database_list, database_row_selected, self);
     gui_misc_remove_db_from_list (self->db_store, (guint)index);
+    /* Keep the active database's row selected when another entry goes:
+     * Rename, Set Primary and Remove act on the selected row, and with none
+     * they silently did nothing until the user clicked the row again. */
     gtk_list_box_unselect_all (GTK_LIST_BOX (self->database_list));
+    if (active != NULL && !removing_active) {
+        guint n = g_list_model_get_n_items (G_LIST_MODEL (self->db_store));
+        for (guint i = 0; i < n; i++) {
+            g_autoptr (DatabaseEntry) remaining = g_list_model_get_item (G_LIST_MODEL (self->db_store), i);
+            if (g_strcmp0 (database_entry_get_path (remaining), active->db_path) == 0) {
+                GtkListBoxRow *row = gtk_list_box_get_row_at_index (GTK_LIST_BOX (self->database_list), (gint) i);
+                if (row != NULL)
+                    gtk_list_box_select_row (GTK_LIST_BOX (self->database_list), row);
+                break;
+            }
+        }
+    }
     g_signal_handlers_unblock_by_func (self->database_list, database_row_selected, self);
     otpclient_window_invalidate_cross_db (self);
 
@@ -6303,15 +6327,14 @@ on_remove_dialog_response (AdwAlertDialog  *dialog,
         sync_primary_flags (self);
     }
 
-    /* If the removed DB was the currently active one, check via the app */
-    OTPClientApplication *app = OTPCLIENT_APPLICATION (
-        gtk_window_get_application (GTK_WINDOW (self)));
-    if (app != NULL) {
-        DatabaseData *db_data = otpclient_application_get_db_data (app);
-        if (db_data != NULL &&
-            g_strcmp0 (db_data->db_path, database_entry_get_path (entry)) == 0) {
-            database_data_purge_secrets (db_data);
-            otpclient_application_set_db_data (app, NULL);
+    /* If the removed DB was the active one, close it. Its secrets are wiped
+     * only once the application has let go of it: wiping first and then
+     * having the replacement refused would leave a keyless database
+     * installed. */
+    if (removing_active) {
+        DatabaseData *removed = database_data_ref (active);
+        if (otpclient_application_set_db_data (app, NULL)) {
+            database_data_purge_secrets (removed);
             otpclient_window_stop_otp_timer (self);
             otpclient_window_clear_clipboard_now (self);
             g_list_store_remove_all (self->otp_store);
@@ -6319,6 +6342,7 @@ on_remove_dialog_response (AdwAlertDialog  *dialog,
             otpclient_window_set_db_actions_enabled (self, FALSE);
             update_empty_state (self);
         }
+        database_data_unref (removed);
     }
 
     otpclient_window_sync_active_flag (self);

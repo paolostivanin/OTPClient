@@ -3211,7 +3211,15 @@ test_database_picker_preserves_active_database (void)
     g_assert_cmpstr (stored_password_path, ==, second.path);
     otpclient_application_set_use_secret_service (app, FALSE);
 
-    remove_sidebar_entry (third.path);
+    /* Removing another entry leaves the active database's row selected, so
+     * Rename, Set Primary and Remove keep acting on it. */
+    otpclient_window_select_database (win, (gint) n - 1);
+    g_assert_true (gtk_widget_activate_action (GTK_WIDGET (win), "win.remove-db", NULL));
+    settle ();
+    click (button_of (top_dialog (), "Remove"));
+    g_assert_cmpstr (otpclient_application_get_db_data (app)->db_path, ==, second.path);
+    g_assert_cmpuint (g_list_model_get_n_items (G_LIST_MODEL (win->db_store)), ==, n - 1);
+    g_assert_cmpint (otpclient_window_get_selected_db_index (win), ==, (gint) n - 2);
     gui_misc_save_db_path_to_cfg (first.path);
     g_assert_true (gtk_widget_activate_action (GTK_WIDGET (win), "win.remove-db", NULL));
     settle ();
