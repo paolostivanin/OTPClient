@@ -10,6 +10,8 @@ otpclient-cli \- command-line interface for OTPClient
 .IR ACCOUNT ]
 .RB [ \-i
 .IR ISSUER ]
+.RB [ \-g
+.IR GROUP ]
 .RB [ \-m ]
 .RB [ \-n ]
 .RB [ \-\-output
@@ -79,7 +81,7 @@ Import tokens from a backup file. Requires
 .B \-\-type
 and
 .BR \-\-file .
-If the database file does not exist yet, it is created. When standard input
+A new database is created only after the backup yields valid tokens. When standard input
 is a terminal, the new password is asked twice and must match; with
 .B \-\-password-file
 or piped input it is read once. A weak password prints a warning on stderr
@@ -90,7 +92,9 @@ at the database path is never overwritten, even one that appears while the
 password is being typed.
 .TP
 .B \-\-export
-Export tokens to a backup file. Requires
+Export tokens to a backup file. New encryption passwords must be nonempty,
+contain no NUL bytes, and fit in 511 bytes. An empty line is accepted
+when importing a legacy encrypted backup with an empty password. Requires
 .BR \-\-type .
 .TP
 .B \-\-export-settings
@@ -119,13 +123,17 @@ Account label to match (used with
 Issuer to match (used with
 .BR \-\-show ).
 .TP
+.BR \-g ", " \-\-group " " \fIGROUP\fR
+Restrict a show request to the given group. An empty group selects ungrouped tokens.
+.TP
 .BR \-m ", " \-\-match-exact
 Match
-.B \-\-account
-and
+.BR \-\-account ,
 .B \-\-issuer
-with case-sensitive equality instead of the default case-insensitive
-contains-style comparison.
+and
+.B \-\-group
+with case-sensitive equality. By default whole values are compared while
+ignoring ASCII letter case.
 .TP
 .BR \-n ", " \-\-show-next
 Also print the OTP that will become valid after the current period.
@@ -143,12 +151,14 @@ Backup file to import or settings file to write/read.
 .BR \-o ", " \-\-output-dir " " \fIDIR\fR
 Destination directory for
 .BR \-\-export .
-Defaults to the user's home directory. Not available in the Flatpak build.
+Defaults to the user's home directory on native builds and the app data
+directory on Flatpak. An explicit directory must be accessible to the process.
+A destination error aborts the export.
 .TP
 .BR \-p ", " \-\-password-file " " \fIPATH\fR
 Read the database decryption password from the first line of
 .I PATH
-instead of prompting on stdin. The file must be a regular file (not a
+in place of keyring access or prompting on stdin. The file must be a regular file (not a
 symlink) with mode
 .B 0600
 or stricter.
@@ -159,7 +169,7 @@ Output format for
 Accepted values:
 .BR table " (default), " json " or " csv .
 JSON output is a single document; CSV output starts with a header row.
-Diagnostics go to stderr. HOTP counters are saved before output; the counter
+Prompts and diagnostics go to stderr. Show results in JSON and CSV include the group. HOTP counters are saved before output; the counter
 field contains the next unused counter, matching the GUI.
 .PP
 Partial token imports report invalid and duplicate counts. Valid records are

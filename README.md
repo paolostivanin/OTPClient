@@ -181,12 +181,13 @@ replace `otpclient-cli` with
 | Option | Purpose |
 |--------|---------|
 | `--database` | Select a database by path or configured name. |
-| `--account`, `--issuer`, `--match-exact` | Select the token for `--show`. |
+| `--account`, `--issuer`, `--match-exact` | Select tokens by whole-field equality. Matching ignores ASCII case unless `--match-exact` is set. |
+| `--group` | Restrict `--show` to a group before generating codes. JSON and CSV results include the group. |
 | `--show-next` | Also show the next TOTP. |
 | `--output={table,json,csv}` | Format `--show`, `--list`, or `--list-databases` output. |
 | `--import`, `--export`, `--type` | Import or export a migration backup; `--list-types` lists format identifiers. |
-| `--file`, `--output-dir` | Set the input file or export directory; `--output-dir` is unavailable in Flatpak. |
-| `--password-file` | Read the database password from a regular file with permissions `0600` or stricter; symlinks are rejected. |
+| `--file`, `--output-dir` | Read a token import or read/write settings with `--file`. Token exports use `--output-dir`, which must be accessible to the application, including under Flatpak. |
+| `--password-file` | Read the database password from a regular file with permissions `0600` or stricter. Symlinks are rejected. An explicit password file bypasses the keyring. |
 | `--export-settings`, `--import-settings` | Back up or restore GSettings preferences as JSON. |
 
 Bash, zsh, and fish completions are installed with the CLI. See

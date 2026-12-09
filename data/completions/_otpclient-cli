@@ -25,6 +25,8 @@ _otpclient_cli() {
         '-a+[account label]:account: '
         '--issuer=[issuer]:issuer: '
         '-i+[issuer]:issuer: '
+        '--group=[restrict results to a token group]:group: '
+        '-g+[restrict results to a token group]:group: '
         '--match-exact[case-sensitive equality match]'
         '-m[case-sensitive equality match]'
         '--show-next[also print the next OTP]'

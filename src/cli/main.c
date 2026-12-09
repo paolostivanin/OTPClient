@@ -52,9 +52,10 @@ main (gint    argc,
             {
                     { "database", 'd', G_OPTION_FLAG_NONE, G_OPTION_ARG_STRING, NULL, _("(optional) path to the database or name from --list-databases. Default value is taken from GSettings/otpclient.cfg"), NULL },
                     { "show", 's', G_OPTION_FLAG_NONE, G_OPTION_ARG_NONE, NULL, _("Show a token for a given account."), NULL },
-                    { "account", 'a', G_OPTION_FLAG_NONE, G_OPTION_ARG_STRING, NULL, _("Account name (to be used with --show, mandatory)"), NULL},
-                    { "issuer", 'i', G_OPTION_FLAG_NONE, G_OPTION_ARG_STRING, NULL, _("Issuer (to be used with --show, optional)"), NULL},
-                    { "match-exact", 'm', G_OPTION_FLAG_NONE, G_OPTION_ARG_NONE, NULL, _("Match exactly the provided account/issuer (to be used with --show, optional)"), NULL},
+                    { "account", 'a', G_OPTION_FLAG_NONE, G_OPTION_ARG_STRING, NULL, _("Account name to match with --show"), NULL},
+                    { "issuer", 'i', G_OPTION_FLAG_NONE, G_OPTION_ARG_STRING, NULL, _("Issuer to match with --show"), NULL},
+                    { "group", 'g', G_OPTION_FLAG_NONE, G_OPTION_ARG_STRING, NULL, _("Restrict --show to tokens in this group."), "GROUP" },
+                    { "match-exact", 'm', G_OPTION_FLAG_NONE, G_OPTION_ARG_NONE, NULL, _("Use case-sensitive equality for the account, issuer and group"), NULL},
                     { "show-next", 'n', G_OPTION_FLAG_NONE, G_OPTION_ARG_NONE, NULL, _("Show also next OTP (to be used with --show, optional)"), NULL},
                     { "list", 'l', G_OPTION_FLAG_NONE, G_OPTION_ARG_NONE, NULL, _("List all accounts and issuers for a given database."), NULL },
                     { "list-databases", 0, G_OPTION_FLAG_NONE, G_OPTION_ARG_NONE, NULL, _("List all known databases from the configuration."), NULL },
@@ -62,11 +63,9 @@ main (gint    argc,
                     { "import", 0, G_OPTION_FLAG_NONE, G_OPTION_ARG_NONE, NULL, _("Import a database."), NULL },
                     { "export", 0, G_OPTION_FLAG_NONE, G_OPTION_ARG_NONE, NULL, _("Export a database."), NULL },
                     { "type", 't', G_OPTION_FLAG_NONE, G_OPTION_ARG_STRING, NULL, type_msg, NULL },
-                    { "file", 'f', G_OPTION_FLAG_NONE, G_OPTION_ARG_STRING, NULL, _("File to import (to be used with --import, mandatory)."), NULL },
-#ifndef IS_FLATPAK
-                    { "output-dir", 'o', G_OPTION_FLAG_NONE, G_OPTION_ARG_STRING, NULL, _("The output directory (defaults to the user's home. To be used with --export, optional)"), NULL },
-#endif
-                    { "password-file", 'p', G_OPTION_FLAG_NONE, G_OPTION_ARG_STRING, NULL, _("(optional) Read database password from a file instead of stdin."), NULL },
+                    { "file", 'f', G_OPTION_FLAG_NONE, G_OPTION_ARG_STRING, NULL, _("Token import file, or settings file to read or write."), NULL },
+                    { "output-dir", 'o', G_OPTION_FLAG_NONE, G_OPTION_ARG_STRING, NULL, _("Directory for token exports"), NULL },
+                    { "password-file", 'p', G_OPTION_FLAG_NONE, G_OPTION_ARG_STRING, NULL, _("Read the database password from a file and bypass the keyring."), NULL },
                     { "export-settings", 0, G_OPTION_FLAG_NONE, G_OPTION_ARG_NONE, NULL, _("Export application settings as JSON."), NULL },
                     { "import-settings", 0, G_OPTION_FLAG_NONE, G_OPTION_ARG_NONE, NULL, _("Import application settings from a JSON file (requires --file)."), NULL },
                     { "output", 0, G_OPTION_FLAG_NONE, G_OPTION_ARG_STRING, NULL, _("Output format for --show, --list, --list-databases: table (default), json, csv."), "FORMAT" },
@@ -312,6 +311,7 @@ parse_options (GApplicationCommandLine *cmdline,
     }
 
     if (cmdline_opts->show) {
+        g_variant_dict_lookup (options, "group", "s", &cmdline_opts->group);
         g_variant_dict_lookup (options, "account", "s", &cmdline_opts->account);
         g_variant_dict_lookup (options, "issuer", "s", &cmdline_opts->issuer);
         if (cmdline_opts->account == NULL && cmdline_opts->issuer == NULL) {
@@ -323,9 +323,10 @@ parse_options (GApplicationCommandLine *cmdline,
     } else {
         if (g_variant_dict_lookup (options, "account", "s", &cmdline_opts->account) ||
             g_variant_dict_lookup (options, "issuer", "s", &cmdline_opts->issuer) ||
+            g_variant_dict_lookup (options, "group", "s", &cmdline_opts->group) ||
             g_variant_dict_lookup (options, "match-exact", "b", &cmdline_opts->match_exact) ||
             g_variant_dict_lookup (options, "show-next", "b", &cmdline_opts->show_next)) {
-            g_application_command_line_printerr (cmdline, "%s", _("The account/issuer filters and matching options can only be used with --show.\n"));
+            g_application_command_line_printerr (cmdline, "%s", _("The account, issuer and group filters and matching options can only be used with --show.\n"));
             return FALSE;
         }
     }
@@ -366,29 +367,21 @@ parse_options (GApplicationCommandLine *cmdline,
             g_application_command_line_printerr (cmdline, "%s", _("Please provide a valid export type.\n"));
             return FALSE;
         }
-#ifndef IS_FLATPAK
         g_variant_dict_lookup (options, "output-dir", "s", &cmdline_opts->export_dir);
-#endif
     }
 
-    if (!cmdline_opts->import && !cmdline_opts->export) {
-        gchar *unused_type = NULL;
-        if (g_variant_dict_lookup (options, "type", "s", &unused_type)) {
-            g_application_command_line_printerr (cmdline, "%s", _("The --type option can only be used with --import or --export.\n"));
-            g_free (unused_type);
-            return FALSE;
-        }
-        if (!cmdline_opts->import_settings && !cmdline_opts->export_settings &&
-            g_variant_dict_lookup (options, "file", "s", &cmdline_opts->import_file)) {
-            g_application_command_line_printerr (cmdline, "%s", _("The --file option can only be used with --import, --import-settings, or --export-settings.\n"));
-            return FALSE;
-        }
-#ifndef IS_FLATPAK
-        if (g_variant_dict_lookup (options, "output-dir", "s", &cmdline_opts->export_dir)) {
-            g_application_command_line_printerr (cmdline, "%s", _("The --output-dir option can only be used with --export.\n"));
-            return FALSE;
-        }
-#endif
+    if (!cmdline_opts->import && !cmdline_opts->export && g_variant_dict_contains (options, "type")) {
+        g_application_command_line_printerr (cmdline, "%s", _("The --type option can only be used with --import or --export.\n"));
+        return FALSE;
+    }
+    if (!cmdline_opts->import && !cmdline_opts->import_settings && !cmdline_opts->export_settings &&
+        g_variant_dict_contains (options, "file")) {
+        g_application_command_line_printerr (cmdline, "%s", _("The --file option can only be used with --import, --import-settings, or --export-settings.\n"));
+        return FALSE;
+    }
+    if (!cmdline_opts->export && g_variant_dict_contains (options, "output-dir")) {
+        g_application_command_line_printerr (cmdline, "%s", _("The --output-dir option can only be used with --export.\n"));
+        return FALSE;
     }
     return TRUE;
 }
@@ -427,6 +420,7 @@ g_free_cmdline_opts (CmdlineOpts *co)
     g_free (co->database);
     g_free (co->account);
     g_free (co->issuer);
+    g_free (co->group);
     g_free (co->import_type);
     g_free (co->import_file);
     g_free (co->export_type);

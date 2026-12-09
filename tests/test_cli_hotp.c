@@ -34,7 +34,7 @@ test_hotp_not_emitted_on_persist_failure (void)
     g_assert_no_error (err);
 
     db_test_set_fail_encrypt (TRUE);
-    g_assert_false (show_token (db, "alice", "Example", TRUE, FALSE,
+    g_assert_false (show_token (db, "alice", "Example", NULL, TRUE, FALSE,
                                 OUTPUT_FORMAT_TABLE));
     db_test_set_fail_encrypt (FALSE);
     json_t *token = json_array_get (db->in_memory_json_data, 0);

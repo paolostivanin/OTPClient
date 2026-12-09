@@ -8,6 +8,7 @@ G_BEGIN_DECLS
 gboolean show_token     (DatabaseData *db_data,
                          const gchar  *account,
                          const gchar  *issuer,
+                         const gchar  *group,
                          gboolean      match_exactly,
                          gboolean      show_next_token,
                          OutputFormat  format);

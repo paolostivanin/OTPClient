@@ -8,7 +8,7 @@ _otpclient_cli() {
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
     opts="--help --help-all --version -v \
-          --show -s --account -a --issuer -i --match-exact -m --show-next -n \
+          --show -s --account -a --issuer -i --group -g --match-exact -m --show-next -n \
           --list -l --list-databases --list-types \
           --import --export --type -t --file -f \
           --output-dir -o --password-file -p --output \

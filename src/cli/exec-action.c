@@ -27,12 +27,15 @@
 
 static gchar    *resolve_db_path       (const gchar *database_arg);
 
-static gchar    *get_pwd               (const gchar *pwd_msg,
-                                        int password_fd);
+typedef enum {
+    PASSWORD_EXISTING_DATABASE,
+    PASSWORD_NEW,
+    PASSWORD_IMPORT
+} PasswordPurpose;
 
-static gchar    *get_pwd_full          (const gchar *pwd_msg,
-                                        int password_fd,
-                                        gboolean strict);
+static gchar    *get_pwd (const gchar *prompt, int fd, PasswordPurpose purpose);
+static gboolean  import_tokens (CmdlineOpts *opts, DatabaseData *db_data, gboolean creating);
+static gboolean  export_tokens (CmdlineOpts *opts, DatabaseData *db_data);
 
 static gchar    *get_new_db_pwd        (int password_fd);
 
@@ -147,10 +150,20 @@ gboolean exec_action (CmdlineOpts  *cmdline_opts,
         return TRUE;
     }
 
-    db_data->db_path = resolve_db_path (cmdline_opts->database);
-    if (db_data->db_path == NULL) {
+    g_autofree gchar *selected_path = resolve_db_path (cmdline_opts->database);
+    if (selected_path == NULL)
+        return FALSE;
+    /* Resolve directory links before "..", as filesystem lookup does, while
+     * leaving the final component for the database reader's no-follow check. */
+    g_autofree gchar *parent = g_path_get_dirname (selected_path);
+    gchar *canonical_parent = realpath (parent, NULL);
+    if (canonical_parent == NULL) {
+        g_printerr (_("Cannot access database directory '%s': %s\n"), parent, g_strerror (errno));
         return FALSE;
     }
+    g_autofree gchar *basename = g_path_get_basename (selected_path);
+    db_data->db_path = g_build_filename (canonical_parent, basename, NULL);
+    free (canonical_parent);
 
     if (g_file_test (db_data->db_path, G_FILE_TEST_EXISTS)) {
         if (get_file_size (db_data->db_path) > (goffset)(db_data->max_file_size_from_memlock * SECMEM_SIZE_THRESHOLD_RATIO)) {
@@ -166,10 +179,10 @@ gboolean exec_action (CmdlineOpts  *cmdline_opts,
         }
     }
 
-    gboolean use_secret_service = gsettings_common_get_use_secret_service ();
+    gboolean use_secret_service = cmdline_opts->password_file == NULL && gsettings_common_get_use_secret_service ();
     int password_fd = STDIN_FILENO;
     if (cmdline_opts->password_file) {
-        password_fd = g_open (cmdline_opts->password_file, O_RDONLY | O_NOFOLLOW | O_CLOEXEC, 0);
+        password_fd = g_open (cmdline_opts->password_file, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC, 0);
         if (password_fd < 0) {
             if (errno == ELOOP) {
                 g_printerr (_("Refusing to open password file '%s': it is a symbolic link.\n"), cmdline_opts->password_file);
@@ -227,96 +240,56 @@ gboolean exec_action (CmdlineOpts  *cmdline_opts,
         }
         close (import_fd);
     }
-    if (use_secret_service == TRUE && db_exists) {
+    if (use_secret_service && db_exists) {
         GError *ss_err = NULL;
-        /* Issue #448: fall back to the v4 "main_pwd" attribute if the v5
-         * db_path-keyed lookup returns nothing, so upgraders aren't forced
-         * to retype their password. On success via fallback, we clear the
-         * legacy entry below once load_db has accepted the password. */
-        gchar *pwd = otpclient_secret_lookup_with_legacy_fallback (db_data->db_path,
-                                                                   &recovered_from_legacy_keyring,
-                                                                   &ss_err);
+        gchar *stored = otpclient_secret_lookup_with_legacy_fallback (db_data->db_path,
+                                                                      &recovered_from_legacy_keyring,
+                                                                      &ss_err);
         if (ss_err != NULL) {
             g_printerr (_("Warning: secret service lookup failed: %s\n"
-                          "Falling back to interactive password prompt.\n"),
-                        ss_err->message);
+                          "Falling back to interactive password prompt.\n"), ss_err->message);
             g_clear_error (&ss_err);
             secret_service_runtime_ok = FALSE;
-            goto get_pwd;
         }
-        if (pwd == NULL) {
-            goto get_pwd;
-        }
-        /* secmem can be exhausted even though the keyring had the password:
-         * key == NULL with key_stored == TRUE would later report the
-         * misleading "no password is set" and the password would never be
-         * re-stored. Fail explicitly instead. */
-        db_data->key = secure_strdup (pwd);
-        secret_password_free (pwd);
-        if (db_data->key == NULL) {
-            g_printerr ("%s\n", _(
-                "Couldn't allocate secure memory for the password. Please increase your memlock limit (see the secure memory wiki page)."));
-            if (password_fd != STDIN_FILENO) {
-                close (password_fd);
-            }
-            return FALSE;
-        }
-        db_data->key_stored = TRUE;
-    } else {
-        get_pwd:
-        if (creating_db) {
-            /* get_new_db_pwd reports its own errors (mismatch, empty, read). */
-            db_data->key = get_new_db_pwd (password_fd);
+        if (stored != NULL) {
+            db_data->key = secure_strdup (stored);
+            secret_password_free (stored);
             if (db_data->key == NULL) {
-                if (password_fd != STDIN_FILENO) {
-                    close (password_fd);
-                }
+                g_printerr ("%s\n", _("Couldn't allocate secure memory for the password."));
                 return FALSE;
             }
-        } else {
-            db_data->key = get_pwd (_("Type the DB decryption password: "), password_fd);
-            if (db_data->key == NULL) {
-                g_printerr ("%s\n", _("No password provided, exiting."));
-                if (password_fd != STDIN_FILENO) {
-                    close (password_fd);
-                }
-                return FALSE;
-            }
+            db_data->key_stored = TRUE;
         }
     }
-    if (password_fd != STDIN_FILENO) {
+    if (db_data->key == NULL) {
+        db_data->key = creating_db ? get_new_db_pwd (password_fd)
+                                   : get_pwd (_("Type the DB decryption password: "), password_fd,
+                                              PASSWORD_EXISTING_DATABASE);
+    }
+    if (password_fd != STDIN_FILENO)
         close (password_fd);
-    }
+    if (db_data->key == NULL)
+        return FALSE;
 
     GError *err = NULL;
-    if (creating_db) {
-        /* The prompt can sit for a while. db_create never writes over a file
-         * that something else created at this path in the meantime, up to
-         * the moment the new database is published. */
-        g_print ("%s", _("Database file does not exist. Creating a new database...\n"));
-        if (!db_create (db_data, &err)) {
-            if (g_error_matches (err, G_FILE_ERROR, G_FILE_ERROR_EXIST))
-                g_printerr (_("'%s' appeared while the password was being entered. Nothing was written; run the command again.\n"),
-                            db_data->db_path);
-            else
-                g_printerr (_("Error while creating new database: %s\n"),
-                            err != NULL ? err->message : _("unknown error"));
-            g_clear_error (&err);
-            return FALSE;
-        }
-
-        g_print (_("Database '%s' created successfully.\n"), db_data->db_path);
-        g_print ("%s", _("\nATTENTION: if you want to use this database by default, you must update the config file accordingly.\n\n"));
-    } else {
+    if (!creating_db) {
         load_db (db_data, &err);
+        if (g_error_matches (err, bad_tag_gquark (), BAD_TAG_ERRCODE) && db_data->key_stored) {
+            g_clear_error (&err);
+            database_data_purge_secrets (db_data);
+            db_data->key_stored = FALSE;
+            recovered_from_legacy_keyring = FALSE;
+            g_printerr ("%s\n", _("The saved password did not unlock this database."));
+            db_data->key = get_pwd (_("Type the DB decryption password: "), STDIN_FILENO, PASSWORD_EXISTING_DATABASE);
+            if (db_data->key == NULL)
+                return FALSE;
+            load_db (db_data, &err);
+        }
         if (err != NULL) {
-            if (err->domain == bad_tag_gquark ()) {
+            if (err->domain == bad_tag_gquark ())
                 g_printerr ("%s\n", _("Incorrect password."));
-            } else {
-                gchar *msg = g_strconcat (_("Error while loading the database: "), err->message, NULL);
-                g_printerr ("%s\n", msg);
-                g_free (msg);
-            }
+            else
+                g_printerr (_("Error while loading the database: %s\n"), err->message);
             g_clear_error (&err);
             return FALSE;
         }
@@ -328,48 +301,27 @@ gboolean exec_action (CmdlineOpts  *cmdline_opts,
                                   quarantined), quarantined);
     }
 
-    if (use_secret_service == TRUE && secret_service_runtime_ok &&
-        (db_data->key_stored == FALSE || recovered_from_legacy_keyring)) {
-        if (recovered_from_legacy_keyring) {
-            /* Issue #448 migration: use sync ops so the new db_path-keyed
-             * entry is committed before we clear the v4 legacy entry. CLI
-             * has no main loop, so the async store's callback would not
-             * fire, and a process exit racing with the in-flight store
-             * could leave the user with neither entry. */
-            GError *store_err = NULL;
-            if (secret_password_store_sync (OTPCLIENT_SCHEMA, SECRET_COLLECTION_DEFAULT,
-                                            "OTPClient database password",
-                                            db_data->key, NULL, &store_err,
-                                            "string", db_data->db_path, NULL)) {
+    if (cmdline_opts->import && !import_tokens (cmdline_opts, db_data, creating_db))
+        return FALSE;
+
+    if (use_secret_service && secret_service_runtime_ok &&
+        (!db_data->key_stored || recovered_from_legacy_keyring)) {
+        /* Finish the new path-keyed store before retiring a legacy item. */
+        GError *store_err = NULL;
+        if (secret_password_store_sync (OTPCLIENT_SCHEMA, SECRET_COLLECTION_DEFAULT,
+                                        "OTPClient database password", db_data->key, NULL, &store_err,
+                                        "string", db_data->db_path, NULL)) {
+            if (recovered_from_legacy_keyring)
                 otpclient_secret_clear_legacy_sync ();
-            } else {
-                g_printerr (_("Warning: failed to store password under db_path: %s\n"),
-                            store_err != NULL ? store_err->message : _("unknown error"));
-                g_clear_error (&store_err);
-            }
         } else {
-            /* Sync here for the same reason as the migration branch above, and
-             * it matters just as much: the async store's chain of round-trips
-             * (secret_service_get, then the collection, then CreateItem) needs
-             * main-context iterations that a CLI run never provides, so it
-             * stalled after the first message and the item was never created.
-             * With secret-service on, that asked for the master password on
-             * every single invocation and never said why, because
-             * on_password_stored does not fire either. */
-            GError *store_err = NULL;
-            if (!secret_password_store_sync (OTPCLIENT_SCHEMA, SECRET_COLLECTION_DEFAULT,
-                                             "OTPClient database password",
-                                             db_data->key, NULL, &store_err,
-                                             "string", db_data->db_path, NULL)) {
-                g_printerr (_("Warning: failed to store the password in the secret service: %s\n"),
-                            store_err != NULL ? store_err->message : _("unknown error"));
-                g_clear_error (&store_err);
-            }
+            g_printerr (_("Warning: failed to store the password in the secret service: %s\n"),
+                        store_err != NULL ? store_err->message : _("unknown error"));
+            g_clear_error (&store_err);
         }
     }
 
     if (cmdline_opts->show) {
-        return show_token (db_data, cmdline_opts->account, cmdline_opts->issuer,
+        return show_token (db_data, cmdline_opts->account, cmdline_opts->issuer, cmdline_opts->group,
                            cmdline_opts->match_exact, cmdline_opts->show_next,
                            cmdline_opts->output_format);
     }
@@ -378,134 +330,110 @@ gboolean exec_action (CmdlineOpts  *cmdline_opts,
         list_all_acc_iss (db_data, cmdline_opts->output_format);
     }
 
-    if (cmdline_opts->import) {
-        if (!g_file_test (cmdline_opts->import_file, G_FILE_TEST_EXISTS) || !g_file_test (cmdline_opts->import_file, G_FILE_TEST_IS_REGULAR)) {
-            g_printerr (_("%s doesn't exist or is not a valid file.\n"), cmdline_opts->import_file);
+    if (cmdline_opts->export)
+        return export_tokens (cmdline_opts, db_data);
+
+    return TRUE;
+}
+
+static gboolean
+import_tokens (CmdlineOpts *opts, DatabaseData *db_data, gboolean creating)
+{
+    GError *err = NULL;
+    gchar *pwd = NULL;
+    if (import_type_is_encrypted (opts->import_type)) {
+        pwd = get_pwd (_("Type the password for the file you want to import: "), STDIN_FILENO, PASSWORD_IMPORT);
+        if (pwd == NULL)
             return FALSE;
-        }
+    }
 
-        gchar *pwd = NULL;
-        if (import_type_is_encrypted (cmdline_opts->import_type)) {
-            pwd = get_pwd (_("Type the password for the file you want to import: "), STDIN_FILENO);
-            if (pwd == NULL) {
-                return FALSE;
-            }
-        }
-
-        g_autoptr (OtpImportDiagnostics) diagnostics = otp_import_diagnostics_new ();
-        GSList *otps = get_data_from_provider_full (cmdline_opts->import_type, cmdline_opts->import_file, pwd, db_data->max_file_size_from_memlock, json_dumpb (db_data->in_memory_json_data, NULL, 0, 0), diagnostics, &err);
-        g_autofree gchar *details = otp_import_diagnostics_format (diagnostics);
-        if (details[0] != '\0')
-            g_printerr ("%s\n", details);
-        if (otps == NULL || err != NULL) {
-            const gchar *msg = _("An error occurred while importing, so nothing has been added to the database.");
-            gchar *msg_with_err = NULL;
-            if (err != NULL) {
-                msg_with_err = g_strconcat (msg, _(" The error is: "), err->message, NULL);
-            }
-            g_printerr ("%s\n", err == NULL ? msg : msg_with_err);
-            if (err != NULL) {
-                g_free (msg_with_err);
-                g_clear_error (&err);
-            }
-            gcry_free (pwd);
-            free_otps_gslist (otps);
-
-            return FALSE;
-        }
-        gcry_free (pwd);
-
-        OtpImportReport report = {0, 0, 0};
-        db_import_otps (db_data, otps, &report, &err);
-        free_otps_gslist (otps);
-        report.skipped_invalid += diagnostics->skipped_invalid;
-        if (err != NULL && !g_error_matches (err, missing_file_gquark (), MISSING_FILE_ERRCODE)) {
-            g_printerr (_("Error while updating the database: %s\n"), err->message);
-            g_clear_error (&err);
-            return FALSE;
-        }
+    g_autoptr (OtpImportDiagnostics) diagnostics = otp_import_diagnostics_new ();
+    gsize db_size = creating ? 0 : json_dumpb (db_data->in_memory_json_data, NULL, 0, 0);
+    GSList *otps = get_data_from_provider_full (opts->import_type, opts->import_file, pwd,
+                                                db_data->max_file_size_from_memlock, db_size, diagnostics, &err);
+    sensitive_secure_free (pwd);
+    g_autofree gchar *details = otp_import_diagnostics_format (diagnostics);
+    if (details[0] != '\0')
+        g_printerr ("%s\n", details);
+    if (otps == NULL || err != NULL) {
+        g_printerr ("%s\n", err != NULL ? err->message : _("No valid tokens were found in the import file."));
         g_clear_error (&err);
-        if (report.skipped_invalid > 0)
-            g_printerr ("%s\n", _("Import completed with skipped invalid entries. Review the warnings before removing your original tokens."));
-        g_print (_("Data successfully imported. Added: %u, duplicates: %u, invalid: %u.\n"),
-                 report.added, report.skipped_duplicates, report.skipped_invalid);
+        free_otps_gslist (otps);
+        return FALSE;
     }
 
-    if (cmdline_opts->export) {
-        gchar *export_directory;
+    OtpImportReport report = {0};
+    gboolean saved = creating ? db_create_from_otps (db_data, otps, &report, &err)
+                              : db_import_otps (db_data, otps, &report, &err);
+    free_otps_gslist (otps);
+    if (!saved) {
+        g_printerr (_("Error while importing tokens into the database: %s\n"),
+                    err != NULL ? err->message : _("unknown error"));
+        g_clear_error (&err);
+        return FALSE;
+    }
+    if (creating)
+        g_print (_("Database '%s' created successfully.\n"), db_data->db_path);
+    report.skipped_invalid += diagnostics->skipped_invalid;
+    if (report.skipped_invalid > 0)
+        g_printerr ("%s\n", _("Import completed with skipped invalid entries. Review the warnings before removing your original tokens."));
+    g_print (_("Data successfully imported. Added: %u, duplicates: %u, invalid: %u.\n"),
+             report.added, report.skipped_duplicates, report.skipped_invalid);
+    return TRUE;
+}
+
+static gboolean
+export_tokens (CmdlineOpts *opts, DatabaseData *db_data)
+{
 #ifdef IS_FLATPAK
-        /* The sandbox can only write where it has been granted access, and
-         * --output-dir names a host path the app cannot see, so the data dir
-         * is the only destination that reliably works. Say so instead of
-         * writing somewhere the user did not ask for without a word. */
-        if (cmdline_opts->export_dir != NULL)
-            g_printerr (_("Note: --output-dir is ignored in the Flatpak build; the export is saved into the app's data directory.\n"));
-        export_directory = (gchar *)g_get_user_data_dir ();
+    const gchar *default_dir = g_get_user_data_dir ();
 #else
-        export_directory = (cmdline_opts->export_dir != NULL) ? cmdline_opts->export_dir : (gchar *)g_get_home_dir ();
-        if (!g_file_test (export_directory, G_FILE_TEST_IS_DIR)) {
-            g_printerr (_("%s is not a directory or the folder doesn't exist. The output will be saved into the HOME directory.\n"), export_directory);
-            export_directory = (gchar *)g_get_home_dir ();
-        }
+    const gchar *default_dir = g_get_home_dir ();
 #endif
-        gboolean exported = FALSE;
-        gchar *export_pwd = NULL, *exported_file_path = NULL, *ret_msg = NULL;
-        if (g_ascii_strcasecmp (cmdline_opts->export_type, FREEOTPPLUS_PLAIN_ACTION_NAME) == 0) {
-            exported_file_path = g_build_filename (export_directory, "freeotpplus-exports.txt", NULL);
-            ret_msg = export_freeotpplus (exported_file_path, db_data->in_memory_json_data);
-            exported = TRUE;
-        } else if (g_ascii_strcasecmp (cmdline_opts->export_type, AEGIS_PLAIN_ACTION_NAME) == 0 || g_ascii_strcasecmp (cmdline_opts->export_type, AEGIS_ENC_ACTION_NAME) == 0) {
-            if (g_ascii_strcasecmp (cmdline_opts->export_type, AEGIS_ENC_ACTION_NAME) == 0) {
-                export_pwd = get_pwd (_("Type the export encryption password: "), STDIN_FILENO);
-                if (export_pwd == NULL) {
-                    return FALSE;
-                }
-            }
-            exported_file_path = g_build_filename (export_directory, export_pwd != NULL ? "aegis_exports.json.aes" : "aegis_exports.json", NULL);
-            ret_msg = export_aegis (exported_file_path, export_pwd, db_data->in_memory_json_data);
-            gcry_free (export_pwd);
-            exported = TRUE;
-        } else if (g_ascii_strcasecmp (cmdline_opts->export_type, TWOFAS_PLAIN_ACTION_NAME) == 0 || g_ascii_strcasecmp (cmdline_opts->export_type, TWOFAS_ENC_ACTION_NAME) == 0) {
-            if (g_ascii_strcasecmp (cmdline_opts->export_type, TWOFAS_ENC_ACTION_NAME) == 0) {
-                export_pwd = get_pwd (_("Type the export encryption password: "), STDIN_FILENO);
-                if (export_pwd == NULL) {
-                    return FALSE;
-                }
-            }
-            exported_file_path = g_build_filename (export_directory, export_pwd != NULL ? "twofas_encrypted_v4.2fas" : "twofas_plain_v4.2fas", NULL);
-            ret_msg = export_twofas (exported_file_path, export_pwd, db_data->in_memory_json_data);
-            gcry_free (export_pwd);
-            exported = TRUE;
-        } else if (g_ascii_strcasecmp (cmdline_opts->export_type, AUTHPRO_PLAIN_ACTION_NAME) == 0 || g_ascii_strcasecmp (cmdline_opts->export_type, AUTHPRO_ENC_ACTION_NAME) == 0) {
-            if (g_ascii_strcasecmp (cmdline_opts->export_type, AUTHPRO_ENC_ACTION_NAME) == 0) {
-                export_pwd = get_pwd (_("Type the export encryption password: "), STDIN_FILENO);
-                if (export_pwd == NULL) {
-                    return FALSE;
-                }
-            }
-            exported_file_path = g_build_filename (export_directory, export_pwd != NULL ? "authpro_encrypted.bin" : "authpro_plain.json", NULL);
-            ret_msg = export_authpro (exported_file_path, export_pwd, db_data->in_memory_json_data);
-            gcry_free (export_pwd);
-            exported = TRUE;
-        }
-        if (ret_msg != NULL) {
-            g_printerr (_("An error occurred while exporting the data: %s\n"), ret_msg);
-            g_free (ret_msg);
-            g_free (exported_file_path);
-            return FALSE;
-        } else {
-            if (exported) {
-                g_print (_("Data successfully exported to: %s\n"), exported_file_path);
-            } else {
-                gchar *msg = g_strconcat (_("Option not recognized: "), cmdline_opts->export_type, NULL);
-                g_printerr ("%s\n", msg);
-                g_free (msg);
-                return FALSE;
-            }
-        }
-        g_free (exported_file_path);
+    const gchar *directory = opts->export_dir != NULL ? opts->export_dir : default_dir;
+    if (!g_file_test (directory, G_FILE_TEST_IS_DIR)) {
+        g_printerr (_("Export directory '%s' does not exist or is inaccessible.\n"), directory);
+        return FALSE;
     }
 
+    const gchar *type = opts->export_type;
+    const gchar *filename;
+    gchar *(*exporter) (const gchar *, const gchar *, json_t *) = NULL;
+    gboolean encrypted = import_type_is_encrypted (type);
+    if (g_str_equal (type, FREEOTPPLUS_PLAIN_ACTION_NAME)) {
+        filename = "freeotpplus-exports.txt";
+    } else if (g_str_equal (type, AEGIS_PLAIN_ACTION_NAME) || g_str_equal (type, AEGIS_ENC_ACTION_NAME)) {
+        exporter = export_aegis;
+        filename = encrypted ? "aegis_exports.json.aes" : "aegis_exports.json";
+    } else if (g_str_equal (type, TWOFAS_PLAIN_ACTION_NAME) || g_str_equal (type, TWOFAS_ENC_ACTION_NAME)) {
+        exporter = export_twofas;
+        filename = encrypted ? "twofas_encrypted_v4.2fas" : "twofas_plain_v4.2fas";
+    } else if (g_str_equal (type, AUTHPRO_PLAIN_ACTION_NAME) || g_str_equal (type, AUTHPRO_ENC_ACTION_NAME)) {
+        exporter = export_authpro;
+        filename = encrypted ? "authpro_encrypted.bin" : "authpro_plain.json";
+    } else {
+        g_printerr (_("Unsupported export format '%s'.\n"), type);
+        return FALSE;
+    }
+    g_autofree gchar *path = g_build_filename (directory, filename, NULL);
+    if (paths_refer_to_same_file (db_data->db_path, path)) {
+        g_printerr ("%s\n", _("The export destination is the active database. Choose another directory."));
+        return FALSE;
+    }
+    gchar *pwd = NULL;
+    if (encrypted) {
+        pwd = get_pwd (_("Type the export encryption password: "), STDIN_FILENO, PASSWORD_NEW);
+        if (pwd == NULL)
+            return FALSE;
+    }
+    g_autofree gchar *error = exporter != NULL ? exporter (path, pwd, db_data->in_memory_json_data)
+                                              : export_freeotpplus (path, db_data->in_memory_json_data);
+    sensitive_secure_free (pwd);
+    if (error != NULL) {
+        g_printerr (_("An error occurred while exporting the data: %s\n"), error);
+        return FALSE;
+    }
+    g_print (_("Data successfully exported to: %s\n"), path);
     return TRUE;
 }
 
@@ -553,7 +481,13 @@ resolve_db_path (const gchar *database_arg)
     g_free (db_path);
 
     /* Last resort: ask interactively */
-    g_print ("%s", _("Type the absolute path to the database: "));
+    g_printerr ("%s", _("Type the absolute path to the database: "));
+    /* Passwords are read directly from the descriptor. Keep getline from
+     * buffering the next line of piped input. */
+    if (setvbuf (stdin, NULL, _IONBF, 0) != 0) {
+        g_printerr ("%s\n", _("Could not read the database path from standard input."));
+        return NULL;
+    }
     gchar *typed = NULL;
     size_t typed_capacity = 0;
     ssize_t typed_len = getline (&typed, &typed_capacity, stdin);
@@ -589,13 +523,13 @@ get_new_db_pwd (int password_fd)
     /* Strict: the comparison below and the KDF see C strings, so a value the
      * reader would have to cut, at its size limit or at a NUL byte, must not
      * become the password of a database nobody has opened yet. */
-    gchar *pwd = get_pwd_full (_("Choose a password for the new database: "), password_fd, TRUE);
+    gchar *pwd = get_pwd (_("Choose a password for the new database: "), password_fd, PASSWORD_NEW);
     if (pwd == NULL) {
         return NULL;
     }
 
     if (isatty (password_fd)) {
-        gchar *confirm = get_pwd_full (_("Confirm the password: "), password_fd, TRUE);
+        gchar *confirm = get_pwd (_("Confirm the password: "), password_fd, PASSWORD_NEW);
         gboolean match = confirm != NULL && strcmp (pwd, confirm) == 0;
         if (confirm != NULL) {
             explicit_bzero (confirm, strlen (confirm));
@@ -632,23 +566,9 @@ get_new_db_pwd (int password_fd)
 
 
 static gchar *
-get_pwd (const gchar *pwd_msg,
-         int password_fd)
+get_pwd (const gchar *pwd_msg, int password_fd, PasswordPurpose purpose)
 {
-    return get_pwd_full (pwd_msg, password_fd, FALSE);
-}
-
-
-/* Reads one line from password_fd into secure memory, without echo on a
- * terminal. Not strict: a line longer than the buffer is cut with a warning
- * and the rest stays unread, which is what existing databases and scripts
- * have always seen. Strict: the whole line is consumed, and a line longer
- * than the buffer or one holding a NUL byte is refused. */
-static gchar *
-get_pwd_full (const gchar *pwd_msg,
-              int password_fd,
-              gboolean strict)
-{
+    gboolean strict = purpose == PASSWORD_NEW;
     const size_t BUFFER_SIZE = 512;
     gchar *pwd = gcry_calloc_secure (BUFFER_SIZE, 1);
     if (!pwd) {
@@ -657,8 +577,7 @@ get_pwd_full (const gchar *pwd_msg,
     }
 
     if (isatty (password_fd)) {
-        g_print ("%s", pwd_msg);
-        fflush (stdout);
+        g_printerr ("%s", pwd_msg);
     }
 
     struct termios old, new;
@@ -678,11 +597,12 @@ get_pwd_full (const gchar *pwd_msg,
     int read_errno = 0;
     gboolean too_long = FALSE;
     gboolean has_nul = FALSE;
+    gboolean ended_line = FALSE;
     gboolean cr_past_end = FALSE;
     gchar past_end = '\0';
+    /* Consume the whole line even for a historical, truncated password. Its
+     * suffix must never become the encryption password of the next prompt. */
     for (;;) {
-        if (!strict && len == BUFFER_SIZE - 1)
-            break;
         gchar *dest = (len < BUFFER_SIZE - 1) ? &pwd[len] : &past_end;
         ssize_t n = read (password_fd, dest, 1);
         if (n < 0) {
@@ -696,6 +616,7 @@ get_pwd_full (const gchar *pwd_msg,
             break;
         }
         if (n == 0 || *dest == '\n') {
+            ended_line = n > 0;
             *dest = '\0';
             break;
         }
@@ -714,7 +635,7 @@ get_pwd_full (const gchar *pwd_msg,
     explicit_bzero (&past_end, sizeof (past_end));
     /* With the line's CR past the end, a CR still in the buffer is part of
      * the password. */
-    if (!cr_past_end && len > 0 && pwd[len - 1] == '\r')
+    if ((!strict || !cr_past_end) && len > 0 && pwd[len - 1] == '\r')
         len--;
     pwd[len] = '\0';
 
@@ -722,7 +643,7 @@ get_pwd_full (const gchar *pwd_msg,
         tcsetattr (password_fd, TCSAFLUSH, &old);
     }
     if (isatty (password_fd)) {
-        g_print ("\n");
+        g_printerr ("\n");
     }
     password_signals_restore (&signals);
 
@@ -742,7 +663,7 @@ get_pwd_full (const gchar *pwd_msg,
         return NULL;
     }
 
-    if (too_long) {
+    if (strict && too_long) {
         explicit_bzero (pwd, BUFFER_SIZE);
         gcry_free (pwd);
         g_printerr (_("The password is longer than %zu bytes. Choose a shorter one.\n"), BUFFER_SIZE - 1);
@@ -756,11 +677,11 @@ get_pwd_full (const gchar *pwd_msg,
         return NULL;
     }
 
-    if (len == BUFFER_SIZE - 1 && !strict) {
+    if (too_long && !strict) {
         g_printerr (_("Warning: password was truncated at %zu bytes.\n"), BUFFER_SIZE - 1);
     }
 
-    if (len == 0) {
+    if (len == 0 && !(purpose == PASSWORD_IMPORT && ended_line)) {
         g_printerr ("%s\n", _("Empty password not allowed"));
         explicit_bzero (pwd, BUFFER_SIZE);
         gcry_free (pwd);

@@ -15,7 +15,7 @@ static gint compare_strings (const gchar    *s1,
 static gboolean fill_totp_row (json_t *obj, gboolean show_next, json_t *row);
 
 gboolean
-show_token (DatabaseData *db_data, const gchar *account, const gchar *issuer,
+show_token (DatabaseData *db_data, const gchar *account, const gchar *issuer, const gchar *group,
             gboolean match_exactly, gboolean show_next_token, OutputFormat format)
 {
     json_t *rows = json_array ();
@@ -27,9 +27,11 @@ show_token (DatabaseData *db_data, const gchar *account, const gchar *issuer,
     json_array_foreach (db_data->in_memory_json_data, index, obj) {
         const gchar *label = json_string_value (json_object_get (obj, "label"));
         const gchar *iss = json_string_value (json_object_get (obj, "issuer"));
+        const gchar *token_group = json_string_value (json_object_get (obj, "group"));
         if ((account == NULL && issuer == NULL) ||
             (account != NULL && (label == NULL || compare_strings (label, account, match_exactly) != 0)) ||
-            (issuer != NULL && (iss == NULL || compare_strings (iss, issuer, match_exactly) != 0)))
+            (issuer != NULL && (iss == NULL || compare_strings (iss, issuer, match_exactly) != 0)) ||
+            (group != NULL && compare_strings (token_group ? token_group : "", group, match_exactly) != 0))
             continue;
         GError *err = NULL;
         if (!otp_validate_token_object (obj, index, &err)) {
@@ -43,6 +45,7 @@ show_token (DatabaseData *db_data, const gchar *account, const gchar *issuer,
         json_object_set_new (row, "type", json_string (type));
         json_object_set_new (row, "account", json_string (label ? label : ""));
         json_object_set_new (row, "issuer", json_string (iss ? iss : ""));
+        json_object_set_new (row, "group", json_string (token_group ? token_group : ""));
         if (g_ascii_strcasecmp (type, "HOTP") == 0) {
             gsize pos = json_array_size (rows);
             g_array_append_val (indices, index);
@@ -82,11 +85,11 @@ show_token (DatabaseData *db_data, const gchar *account, const gchar *issuer,
         sensitive_secure_free (output);
     } else {
         GString *output = g_string_new (format == OUTPUT_FORMAT_CSV
-            ? "type,account,issuer,current,validity_seconds,counter,next\n" : "");
+            ? "type,account,issuer,current,validity_seconds,counter,next,group\n" : "");
         json_t *row;
         json_array_foreach (rows, index, row) {
             if (format == OUTPUT_FORMAT_CSV) {
-                const gchar *fields[] = {"type", "account", "issuer", "current", "validity_seconds", "counter", "next"};
+                const gchar *fields[] = {"type", "account", "issuer", "current", "validity_seconds", "counter", "next", "group"};
                 for (guint i = 0; i < G_N_ELEMENTS (fields); i++) {
                     if (i > 0) g_string_append_c (output, ',');
                     json_t *value = json_object_get (row, fields[i]);

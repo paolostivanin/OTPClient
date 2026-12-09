@@ -10,6 +10,7 @@
 #include <termios.h>
 #include <signal.h>
 #include <unistd.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include "review-fixture.h"
 #include "import-export.h"
@@ -82,6 +83,50 @@ test_exports (void)
         free_otps_gslist (tokens);
     }
     review_fixture_clear (&fixture);
+}
+
+static void
+test_export_short_write (void)
+{
+    g_autoptr (GError) err = NULL;
+    g_autofree gchar *dir = g_dir_make_tmp ("otpclient-short-write-XXXXXX", &err);
+    g_assert_no_error (err);
+    g_autofree gchar *path = g_build_filename (dir, "export", NULL);
+    const gchar *original = "previous export";
+    g_assert_true (g_file_set_contents (path, original, -1, &err));
+    g_assert_no_error (err);
+    json_t *tokens = json_array ();
+    json_array_append_new (tokens, build_json_obj ("TOTP", "alice", "Example", REVIEW_SECRET,
+                                                   6, "SHA1", 30, 0, NULL));
+
+    /* Each staged file accepts its first bytes, then write() returns EFBIG. */
+    struct rlimit original_limit;
+    g_assert_cmpint (getrlimit (RLIMIT_FSIZE, &original_limit), ==, 0);
+    struct rlimit limit = original_limit;
+    limit.rlim_cur = 8;
+    struct sigaction previous, ignore = { .sa_handler = SIG_IGN };
+    sigemptyset (&ignore.sa_mask);
+    g_assert_cmpint (sigaction (SIGXFSZ, &ignore, &previous), ==, 0);
+    g_assert_cmpint (setrlimit (RLIMIT_FSIZE, &limit), ==, 0);
+    g_autofree gchar *aegis = export_aegis (path, "fixture", tokens);
+    g_autofree gchar *authpro = export_authpro (path, "fixture", tokens);
+    g_autofree gchar *twofas = export_twofas (path, "fixture", tokens);
+    g_autofree gchar *freeotp = export_freeotpplus (path, tokens);
+    g_assert_cmpint (setrlimit (RLIMIT_FSIZE, &original_limit), ==, 0);
+    g_assert_cmpint (sigaction (SIGXFSZ, &previous, NULL), ==, 0);
+    json_decref (tokens);
+    g_assert_nonnull (aegis);
+    g_assert_nonnull (authpro);
+    g_assert_nonnull (twofas);
+    g_assert_nonnull (freeotp);
+    g_autofree gchar *after = NULL;
+    gsize length = 0;
+    g_assert_true (g_file_get_contents (path, &after, &length, &err));
+    g_assert_no_error (err);
+    g_assert_cmpuint (length, ==, strlen (original));
+    g_assert_cmpstr (after, ==, original);
+    g_assert_cmpint (g_unlink (path), ==, 0);
+    g_assert_cmpint (g_rmdir (dir), ==, 0);
 }
 
 static void
@@ -207,7 +252,7 @@ test_cli_output_and_import (void)
     out = review_cli (&fixture, csv_args, TRUE, &err);
     g_assert_cmpstr (err, ==, "");
     g_clear_pointer (&err, g_free);
-    g_assert_cmpstr (out, ==, "type,account,issuer,current,validity_seconds,counter,next\nHOTP,alice,Example,287082,,2,\n");
+    g_assert_cmpstr (out, ==, "type,account,issuer,current,validity_seconds,counter,next,group\nHOTP,alice,Example,287082,,2,,\n");
     g_clear_pointer (&out, g_free);
     g_autofree gchar *input = g_build_filename (fixture.dir, "import.txt", NULL);
     g_file_set_contents (input, "otpauth://totp/bob?secret=JBSWY3DPEHPK3PXP\notpauth://totp/bad?secret=NOT-BASE32\n", -1, NULL);
@@ -219,6 +264,14 @@ test_cli_output_and_import (void)
     g_clear_pointer (&out, g_free);
     g_file_set_contents (input, "otpauth://totp/bad?secret=NOT-BASE32\n", -1, NULL);
     out = review_cli (&fixture, import_args, FALSE, &err);
+    g_assert_nonnull (strstr (err, "Entry 1:"));
+    g_clear_pointer (&err, g_free);
+    g_clear_pointer (&out, g_free);
+    g_autofree gchar *new_path = g_build_filename (fixture.dir, "new.enc", NULL);
+    ReviewFixture new_db = fixture;
+    new_db.path = new_path;
+    out = review_cli (&new_db, import_args, FALSE, &err);
+    g_assert_false (g_file_test (new_path, G_FILE_TEST_EXISTS));
     g_assert_nonnull (strstr (err, "Entry 1:"));
     g_free (err);
     review_fixture_clear (&fixture);
@@ -263,8 +316,121 @@ test_cli_create_database (void)
     review_fixture_clear (&fixture);
 }
 
+static void
+test_cli_group_selection (void)
+{
+    ReviewFixture fixture;
+    review_fixture_init (&fixture);
+    json_array_append_new (fixture.db->in_memory_json_data,
+        build_json_obj ("HOTP", "alice", "Example", REVIEW_SECRET, 6, "SHA1", 30, 7, "Work"));
+    GError *error = NULL;
+    update_db (fixture.db, &error);
+    g_assert_no_error (error);
+
+    gchar *err = NULL;
+    const gchar *args[] = {"--show", "--issuer", "example", "--account", "ALICE",
+                           "--group", "work", "--output=json", NULL};
+    g_autofree gchar *out = review_cli (&fixture, args, TRUE, &err);
+    g_assert_cmpstr (err, ==, "");
+    g_free (err);
+    json_auto_t *rows = json_loads (out, 0, NULL);
+    g_assert_cmpuint (json_array_size (rows), ==, 1);
+    json_t *row = json_array_get (rows, 0);
+    g_assert_cmpstr (json_string_value (json_object_get (row, "group")), ==, "Work");
+    g_assert_cmpint (json_integer_value (json_object_get (row, "counter")), ==, 8);
+    DatabaseData *reader = database_data_new (fixture.path, DEFAULT_MEMLOCK_VALUE);
+    reader->key = secure_strdup ("test-password");
+    load_db (reader, &error);
+    g_assert_no_error (error);
+    for (guint i = 0; i < 2; i++) {
+        json_t *token = json_array_get (reader->in_memory_json_data, i);
+        g_assert_cmpint (json_integer_value (json_object_get (token, "counter")), ==, i == 0 ? 0 : 8);
+    }
+    database_data_free (reader);
+    review_fixture_clear (&fixture);
+}
+
+/* A private keyfile backend enables Secret Service for the subprocess;
+ * an explicit password file must avoid both lookup and storage. */
+static void
+test_cli_password_file_precedence (void)
+{
+    ReviewFixture fixture;
+    review_fixture_init (&fixture);
+    g_autofree gchar *glib_dir = g_build_filename (fixture.dir, "glib-2.0", NULL);
+    g_autofree gchar *settings_dir = g_build_filename (glib_dir, "settings", NULL);
+    g_autofree gchar *keyfile = g_build_filename (settings_dir, "keyfile", NULL);
+    g_assert_cmpint (g_mkdir_with_parents (settings_dir, 0700), ==, 0);
+    g_assert_true (g_file_set_contents (keyfile, "[com/github/paolostivanin/OTPClient]\nsecret-service=true\n", -1, NULL));
+    g_autoptr (GSubprocessLauncher) launcher = g_subprocess_launcher_new (
+        G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE);
+    g_subprocess_launcher_setenv (launcher, "XDG_CONFIG_HOME", fixture.dir, TRUE);
+    g_subprocess_launcher_setenv (launcher, "GSETTINGS_BACKEND", "keyfile", TRUE);
+    g_autofree gchar *missing_bus = g_strdup_printf ("unix:path=%s/no-bus", fixture.dir);
+    g_subprocess_launcher_setenv (launcher, "DBUS_SESSION_BUS_ADDRESS", missing_bus, TRUE);
+    GError *err = NULL;
+    g_autoptr (GSubprocess) settings = g_subprocess_launcher_spawn (launcher, &err,
+        REVIEW_CLI_PATH, "--export-settings", NULL);
+    g_assert_no_error (err);
+    g_autofree gchar *out = NULL, *diagnostic = NULL;
+    g_assert_true (g_subprocess_communicate_utf8 (settings, NULL, NULL, &out, &diagnostic, &err));
+    g_assert_no_error (err);
+    g_assert_true (g_subprocess_get_successful (settings));
+    json_auto_t *preferences = json_loads (out, 0, NULL);
+    g_assert_true (json_is_true (json_object_get (preferences, "secret-service")));
+    g_clear_pointer (&out, g_free);
+    g_clear_pointer (&diagnostic, g_free);
+
+    g_autoptr (GSubprocess) child = g_subprocess_launcher_spawn (launcher, &err,
+        REVIEW_CLI_PATH, "--database", fixture.path, "--password-file", fixture.password_path,
+        "--list", "--output=json", NULL);
+    g_assert_no_error (err);
+    g_assert_true (g_subprocess_communicate_utf8 (child, NULL, NULL, &out, &diagnostic, &err));
+    g_assert_no_error (err);
+    g_assert_true (g_subprocess_get_successful (child));
+    g_assert_cmpstr (diagnostic, ==, "");
+    json_auto_t *rows = json_loads (out, 0, NULL);
+    g_assert_cmpuint (json_array_size (rows), ==, 1);
+    g_remove (keyfile);
+    g_rmdir (settings_dir);
+    g_rmdir (glib_dir);
+    review_fixture_clear (&fixture);
+}
+
+static void
+test_cli_export_destinations (void)
+{
+    ReviewFixture fixture;
+    review_fixture_init (&fixture);
+    g_autoptr (GSubprocessLauncher) launcher = g_subprocess_launcher_new (
+        G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE);
+    g_subprocess_launcher_setenv (launcher, "HOME", fixture.dir, TRUE);
+    g_subprocess_launcher_setenv (launcher, "XDG_DATA_HOME", fixture.dir, TRUE);
+    g_subprocess_launcher_set_cwd (launcher, fixture.dir);
+    const gchar *extra[][3] = {{"--output-dir", "missing", NULL}, {"--file", "ignored", NULL},
+                                {"--output-dir", ".", NULL}};
+    g_autofree gchar *output = g_build_filename (fixture.dir, "freeotpplus-exports.txt", NULL);
+    for (guint i = 0; i < G_N_ELEMENTS (extra); i++) {
+        GError *err = NULL;
+        g_autoptr (GSubprocess) child = g_subprocess_launcher_spawn (launcher, &err,
+            REVIEW_CLI_PATH, "--database", "./tokens.enc", "--password-file", fixture.password_path,
+            "--export", "--type", "freeotpplus_plain", extra[i][0], extra[i][1], NULL);
+        g_assert_no_error (err);
+        g_autofree gchar *out = NULL, *diagnostic = NULL;
+        g_assert_true (g_subprocess_communicate_utf8 (child, NULL, NULL, &out, &diagnostic, &err));
+        g_assert_no_error (err);
+        g_assert_cmpint (g_subprocess_get_successful (child), ==, i == 2);
+        g_assert_cmpint (g_file_test (output, G_FILE_TEST_EXISTS), ==, i == 2);
+        if (i < 2) {
+            g_assert_cmpstr (out, ==, "");
+            g_assert_nonnull (strstr (diagnostic, i == 0 ? "missing" : "--file"));
+        }
+    }
+    review_fixture_clear (&fixture);
+}
+
 /* ---- The CLI on a real terminal. A pseudo-terminal stands in for the
- * user's: the CLI sees isatty() on stdin, prints its prompts there and turns
+ * user's: the CLI sees isatty() on stdin, prints its prompts on stderr and turns
  * echo off while reading. ---- */
 
 typedef struct {
@@ -354,9 +520,9 @@ run_cli_on_tty_full (const gchar * const *args,
         if (err_open && (fds[1].revents & (POLLIN | POLLHUP | POLLERR)))
             err_open = drain (err_pipe[0], run->err);
         if (prompts != NULL && prompts[next] != NULL && tty_open) {
-            const gchar *at = strstr (run->tty->str + searched, prompts[next]);
+            const gchar *at = strstr (run->err->str + searched, prompts[next]);
             if (at != NULL && echo_is_off (master)) {
-                searched = (gsize) (at - run->tty->str) + strlen (prompts[next]);
+                searched = (gsize) (at - run->err->str) + strlen (prompts[next]);
                 if (at_prompt != NULL)
                     at_prompt (pid, next, user_data);
                 g_autofree gchar *line = g_strconcat (answers[next], "\n", NULL);
@@ -383,6 +549,23 @@ run_cli_on_tty (const gchar * const *args,
                 CliRun              *run)
 {
     run_cli_on_tty_full (args, prompts, answers, NULL, NULL, NULL, run);
+}
+
+static void
+test_cli_json_with_tty_password (void)
+{
+    ReviewFixture fixture;
+    review_fixture_init (&fixture);
+    const gchar *args[] = { REVIEW_CLI_PATH, "--database", fixture.path, "--list", "--output=json", NULL };
+    const gchar *prompts[] = { "Type the DB decryption password: ", NULL };
+    const gchar *answers[] = { "test-password", NULL };
+    CliRun run;
+    run_cli_on_tty (args, prompts, answers, &run);
+    g_assert_true (g_spawn_check_wait_status (run.status, NULL));
+    json_auto_t *rows = json_loads (run.tty->str, 0, NULL);
+    g_assert_cmpuint (json_array_size (rows), ==, 1);
+    cli_run_clear (&run);
+    review_fixture_clear (&fixture);
 }
 
 /* Runs the CLI with input_len bytes of input on a pipe as stdin, so no
@@ -460,8 +643,8 @@ test_cli_create_database_tty (gconstpointer data)
 
     if (mode >= 2) {
         g_assert_false (g_spawn_check_wait_status (run.status, NULL));
-        g_assert_cmpstr (run.err->str, ==, mode == 2 ? "Passwords do not match.\n"
-                                                     : "Empty password not allowed\n");
+        g_assert_true (g_str_has_suffix (run.err->str, mode == 2 ? "Passwords do not match.\n"
+                                                                 : "Empty password not allowed\n"));
         g_assert_false (g_file_test (created, G_FILE_TEST_EXISTS));
     } else {
         if (!g_spawn_check_wait_status (run.status, NULL))
@@ -526,8 +709,8 @@ test_cli_tty_single_prompt (gconstpointer data)
     const gchar *answers[] = { "test-password", NULL };
     CliRun run;
     run_cli_on_tty ((const gchar * const *) args->pdata, mode == 0 ? prompts : NULL, answers, &run);
-    g_assert_null (strstr (run.tty->str, CHOOSE_PROMPT));
-    g_assert_null (strstr (run.tty->str, CONFIRM_PROMPT));
+    g_assert_null (strstr (run.err->str, CHOOSE_PROMPT));
+    g_assert_null (strstr (run.err->str, CONFIRM_PROMPT));
     if (mode >= 2) {
         g_assert_false (g_spawn_check_wait_status (run.status, NULL));
         g_assert_nonnull (strstr (run.err->str, "Cannot read the file to import: "));
@@ -611,6 +794,50 @@ long_password (gsize len)
         pwd[i] = "Tq7vN2kLp9xRw4m"[i % 15];
     pwd[len] = '\0';
     return pwd;
+}
+
+static void
+test_cli_encrypted_import_and_export_passwords (void)
+{
+    ReviewFixture fixture;
+    review_fixture_init (&fixture);
+    const gchar *names[] = {"aegis", "authpro", "twofas"};
+    for (guint i = 0; i < G_N_ELEMENTS (names); i++) {
+        g_autofree gchar *type = g_strconcat (names[i], "_encrypted", NULL);
+        g_autofree gchar *legacy = g_strdup_printf ("%s/fixtures/empty-password-%s", REVIEW_TEST_SOURCE, names[i]);
+        g_autofree gchar *created = g_build_filename (fixture.dir, names[i], NULL);
+        const gchar *args[] = { REVIEW_CLI_PATH, "--database", created, "--password-file", fixture.password_path,
+                                "--import", "--type", type, "--file", legacy, NULL };
+        CliRun run;
+        run_cli_piped (args, "wrong\n", 6, &run);
+        g_assert_false (g_spawn_check_wait_status (run.status, NULL));
+        g_assert_false (g_file_test (created, G_FILE_TEST_EXISTS));
+        cli_run_clear (&run);
+        run_cli_piped (args, "", 0, &run);
+        g_assert_false (g_spawn_check_wait_status (run.status, NULL));
+        g_assert_false (g_file_test (created, G_FILE_TEST_EXISTS));
+        cli_run_clear (&run);
+        run_cli_piped (args, "\n", 1, &run);
+        g_assert_true (g_spawn_check_wait_status (run.status, NULL));
+        assert_db_password (created, "test-password", 1);
+        cli_run_clear (&run);
+    }
+
+    const gchar *args[] = { REVIEW_CLI_PATH, "--database", fixture.path, "--password-file", fixture.password_path,
+                            "--export", "--type", "aegis_encrypted", "--output-dir", fixture.dir, NULL };
+    g_autofree gchar *path = g_build_filename (fixture.dir, "aegis_exports.json.aes", NULL);
+    g_autofree gchar *overlong = long_password (512);
+    const gchar with_nul[] = "prefix\0suffix\n";
+    const gchar *invalid[] = {"\n", overlong, with_nul};
+    const gsize lengths[] = {1, 512, sizeof with_nul - 1};
+    for (guint i = 0; i < G_N_ELEMENTS (invalid); i++) {
+        CliRun run;
+        run_cli_piped (args, invalid[i], lengths[i], &run);
+        g_assert_false (g_spawn_check_wait_status (run.status, NULL));
+        g_assert_false (g_file_test (path, G_FILE_TEST_EXISTS));
+        cli_run_clear (&run);
+    }
+    review_fixture_clear (&fixture);
 }
 
 /* Creating a database reads the password strictly, piped or not: a line
@@ -698,8 +925,8 @@ test_cli_create_database_tty_too_long (void)
     CliRun run;
     run_cli_on_tty (args, prompts, answers, &run);
     g_assert_false (g_spawn_check_wait_status (run.status, NULL));
-    g_assert_null (strstr (run.tty->str, CONFIRM_PROMPT));
-    g_assert_cmpstr (run.err->str, ==, "The password is longer than 511 bytes. Choose a shorter one.\n");
+    g_assert_null (strstr (run.err->str, CONFIRM_PROMPT));
+    g_assert_true (g_str_has_suffix (run.err->str, "The password is longer than 511 bytes. Choose a shorter one.\n"));
     g_assert_false (g_file_test (created, G_FILE_TEST_EXISTS));
     cli_run_clear (&run);
     review_fixture_clear (&fixture);
@@ -734,6 +961,18 @@ test_cli_existing_database_truncates (void)
     g_assert_nonnull (strstr (run.err->str, "Warning: password was truncated at 511 bytes."));
     g_assert_nonnull (strstr (run.tty->str, "Added: 1"));
     cli_run_clear (&run);
+    const gchar *export_args[] = { REVIEW_CLI_PATH, "--database", fixture.path,
+        "--export", "--type", "aegis_encrypted", "--output-dir", fixture.dir, NULL };
+    g_autofree gchar *both_passwords = g_strconcat (input, "export-password\n", NULL);
+    run_cli_piped (export_args, both_passwords, strlen (both_passwords), &run);
+    g_assert_true (g_spawn_check_wait_status (run.status, NULL));
+    cli_run_clear (&run);
+    g_autofree gchar *exported = g_build_filename (fixture.dir, "aegis_exports.json.aes", NULL);
+    GSList *tokens = get_data_from_provider (AEGIS_ENC_ACTION_NAME, exported, "export-password",
+                                             DEFAULT_MEMLOCK_VALUE, 0, &err);
+    g_assert_no_error (err);
+    g_assert_cmpuint (g_slist_length (tokens), ==, 2);
+    free_otps_gslist (tokens);
     review_fixture_clear (&fixture);
 }
 
@@ -829,10 +1068,16 @@ main (int argc, char **argv)
     g_test_add_func ("/flows/hotp-transaction", test_hotp_transaction);
     g_test_add_func ("/flows/hotp-batch", test_hotp_batch);
     g_test_add_func ("/flows/exports", test_exports);
+    g_test_add_func ("/flows/exports-short-write", test_export_short_write);
     g_test_add_func ("/flows/provider-diagnostics", test_provider_diagnostics);
     g_test_add_func ("/flows/import-diagnostics", test_import_diagnostics);
     g_test_add_func ("/flows/backup-history", test_backup_history);
 #ifdef REVIEW_CLI_PATH
+    g_test_add_func ("/flows/cli-password-file-precedence", test_cli_password_file_precedence);
+    g_test_add_func ("/flows/cli-group-selection", test_cli_group_selection);
+    g_test_add_func ("/flows/cli-export-destinations", test_cli_export_destinations);
+    g_test_add_func ("/flows/cli-json-with-tty-password", test_cli_json_with_tty_password);
+    g_test_add_func ("/flows/cli-encrypted-import-and-export-passwords", test_cli_encrypted_import_and_export_passwords);
     g_test_add_func ("/flows/cli-output-and-import", test_cli_output_and_import);
     g_test_add_func ("/flows/cli-create-database", test_cli_create_database);
     g_test_add_data_func ("/flows/cli-create-database-tty/weak", GUINT_TO_POINTER (0), test_cli_create_database_tty);

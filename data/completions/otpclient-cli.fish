@@ -19,6 +19,7 @@ complete -c otpclient-cli -l version -s v -d 'Print version and exit'
 complete -c otpclient-cli -l database -s d -r -d 'Database path or name'
 complete -c otpclient-cli -l account -s a -r -d 'Account label'
 complete -c otpclient-cli -l issuer -s i -r -d 'Issuer'
+complete -c otpclient-cli -l group -s g -r -d 'Restrict results to a token group'
 complete -c otpclient-cli -l match-exact -s m -d 'Case-sensitive equality match'
 complete -c otpclient-cli -l show-next -s n -d 'Also print the next OTP'
 

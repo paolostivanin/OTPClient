@@ -16,6 +16,7 @@ typedef struct cmdline_opts_t {
     gboolean show;
     gchar *account;
     gchar *issuer;
+    gchar *group;
     gboolean match_exact;
     gboolean show_next;
     gboolean list;
