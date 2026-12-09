@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: OTPClient\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-09 16:35+0100\n"
+"POT-Creation-Date: 2026-12-09 17:16+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -236,12 +236,12 @@ msgstr ""
 msgid "Known databases:\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:161
+#: ../src/cli/exec-action.c:163
 #, c-format
 msgid "Cannot access database directory '%s': %s\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:171
+#: ../src/cli/exec-action.c:173
 #, c-format
 msgid ""
 "Your system's secure memory limit (memlock: %d bytes) is not enough to "
@@ -253,224 +253,224 @@ msgid ""
 "OTPClient cannot change automatically."
 msgstr ""
 
-#: ../src/cli/exec-action.c:188
+#: ../src/cli/exec-action.c:190
 #, c-format
 msgid "Refusing to open password file '%s': it is a symbolic link.\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:190
+#: ../src/cli/exec-action.c:192
 #, c-format
 msgid "Failed to open password file '%s': %s\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:196
+#: ../src/cli/exec-action.c:198
 #, c-format
 msgid "Failed to stat password file '%s': %s\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:201
+#: ../src/cli/exec-action.c:203
 #, c-format
 msgid "Refusing to open password file '%s': not a regular file.\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:206
+#: ../src/cli/exec-action.c:208
 #, c-format
 msgid ""
 "Refusing to open password file '%s': mode %04o is readable or writable by "
 "group/other. Run `chmod 600 %s` and retry.\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:234
+#: ../src/cli/exec-action.c:236
 #, c-format
 msgid "Cannot read the file to import: %s\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:249
+#: ../src/cli/exec-action.c:251
 #, c-format
 msgid ""
 "Warning: secret service lookup failed: %s\n"
 "Falling back to interactive password prompt.\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:258
+#: ../src/cli/exec-action.c:260
 msgid "Couldn't allocate secure memory for the password."
 msgstr ""
 
-#: ../src/cli/exec-action.c:266 ../src/cli/exec-action.c:283
+#: ../src/cli/exec-action.c:268 ../src/cli/exec-action.c:285
 msgid "Type the DB decryption password: "
 msgstr ""
 
-#: ../src/cli/exec-action.c:282
+#: ../src/cli/exec-action.c:284
 msgid "The saved password did not unlock this database."
 msgstr ""
 
-#: ../src/cli/exec-action.c:290
+#: ../src/cli/exec-action.c:292
 msgid "Incorrect password."
 msgstr ""
 
-#: ../src/cli/exec-action.c:292
+#: ../src/cli/exec-action.c:294
 #, c-format
 msgid "Error while loading the database: %s\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:299
+#: ../src/cli/exec-action.c:301
 #, c-format
 msgid "Warning: %u token could not be loaded and was skipped.\n"
 msgid_plural "Warning: %u tokens could not be loaded and were skipped.\n"
 msgstr[0] ""
 msgstr[1] ""
 
-#: ../src/cli/exec-action.c:317
+#: ../src/cli/exec-action.c:319
 #, c-format
 msgid "Warning: failed to store the password in the secret service: %s\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:318 ../src/cli/exec-action.c:371
+#: ../src/cli/exec-action.c:320 ../src/cli/exec-action.c:373
 msgid "unknown error"
 msgstr ""
 
-#: ../src/cli/exec-action.c:345
+#: ../src/cli/exec-action.c:347
 msgid "Type the password for the file you want to import: "
 msgstr ""
 
-#: ../src/cli/exec-action.c:359
+#: ../src/cli/exec-action.c:361
 msgid "No valid tokens were found in the import file."
 msgstr ""
 
-#: ../src/cli/exec-action.c:370
+#: ../src/cli/exec-action.c:372
 #, c-format
 msgid "Error while importing tokens into the database: %s\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:376
+#: ../src/cli/exec-action.c:378
 #, c-format
 msgid "Database '%s' created successfully.\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:379
+#: ../src/cli/exec-action.c:381
 msgid ""
 "Import completed with skipped invalid entries. Review the warnings before "
 "removing your original tokens."
 msgstr ""
 
-#: ../src/cli/exec-action.c:380
+#: ../src/cli/exec-action.c:382
 #, c-format
 msgid "Data successfully imported. Added: %u, duplicates: %u, invalid: %u.\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:395
+#: ../src/cli/exec-action.c:397
 #, c-format
 msgid "Export directory '%s' does not exist or is inaccessible.\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:415
+#: ../src/cli/exec-action.c:417
 #, c-format
 msgid "Unsupported export format '%s'.\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:420
+#: ../src/cli/exec-action.c:422
 msgid ""
 "The export destination is the active database. Choose another directory."
 msgstr ""
 
-#: ../src/cli/exec-action.c:425
+#: ../src/cli/exec-action.c:427
 msgid "Type the export encryption password: "
 msgstr ""
 
-#: ../src/cli/exec-action.c:433
+#: ../src/cli/exec-action.c:435
 #, c-format
 msgid "An error occurred while exporting the data: %s\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:436
+#: ../src/cli/exec-action.c:438
 #, c-format
 msgid "Data successfully exported to: %s\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:467
+#: ../src/cli/exec-action.c:469
 #, c-format
 msgid "Database '%s' not found in the known database list.\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:475
+#: ../src/cli/exec-action.c:477
 #, c-format
 msgid "Database file/location (%s) does not exist.\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:484
+#: ../src/cli/exec-action.c:486
 msgid "Type the absolute path to the database: "
 msgstr ""
 
-#: ../src/cli/exec-action.c:488
+#: ../src/cli/exec-action.c:490
 msgid "Could not read the database path from standard input."
 msgstr ""
 
-#: ../src/cli/exec-action.c:495
+#: ../src/cli/exec-action.c:497
 msgid "Couldn't get db path from stdin"
 msgstr ""
 
-#: ../src/cli/exec-action.c:503
+#: ../src/cli/exec-action.c:505
 msgid "The database path must be a non-empty absolute path."
 msgstr ""
 
-#: ../src/cli/exec-action.c:508
+#: ../src/cli/exec-action.c:510
 #, c-format
 msgid "File '%s' does not exist\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:526
+#: ../src/cli/exec-action.c:528
 msgid "Choose a password for the new database: "
 msgstr ""
 
-#: ../src/cli/exec-action.c:532
+#: ../src/cli/exec-action.c:534
 msgid "Confirm the password: "
 msgstr ""
 
-#: ../src/cli/exec-action.c:538
+#: ../src/cli/exec-action.c:540
 msgid "Passwords do not match."
 msgstr ""
 
-#: ../src/cli/exec-action.c:551
+#: ../src/cli/exec-action.c:553
 msgid ""
 "Warning: this password is very weak. Anyone who gets a copy of the database "
 "file could guess it quickly."
 msgstr ""
 
-#: ../src/cli/exec-action.c:554
+#: ../src/cli/exec-action.c:556
 msgid ""
 "Warning: this password is weak. Anyone who gets a copy of the database file "
 "could eventually guess it."
 msgstr ""
 
-#: ../src/cli/exec-action.c:561
+#: ../src/cli/exec-action.c:563
 #, c-format
 msgid "Tip: %s.\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:575
+#: ../src/cli/exec-action.c:577
 msgid "Secure memory is exhausted"
 msgstr ""
 
-#: ../src/cli/exec-action.c:662
+#: ../src/cli/exec-action.c:664
 #, c-format
 msgid "Failed to read the password: %s\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:669
+#: ../src/cli/exec-action.c:671
 #, c-format
 msgid "The password is longer than %zu bytes. Choose a shorter one.\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:676
+#: ../src/cli/exec-action.c:678
 msgid "The password contains a NUL byte, which is not allowed."
 msgstr ""
 
-#: ../src/cli/exec-action.c:681
+#: ../src/cli/exec-action.c:683
 #, c-format
 msgid "Warning: password was truncated at %zu bytes.\n"
 msgstr ""
 
-#: ../src/cli/exec-action.c:685
+#: ../src/cli/exec-action.c:687
 msgid "Empty password not allowed"
 msgstr ""
 

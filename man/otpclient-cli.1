@@ -1,4 +1,4 @@
-.TH OTPCLIENT-CLI 1 "October 2026" "otpclient-cli" "OTPClient Manual"
+.TH OTPCLIENT-CLI 1 "December 2026" "otpclient-cli" "OTPClient Manual"
 .SH NAME
 otpclient-cli \- command-line interface for OTPClient
 .SH SYNOPSIS
@@ -89,12 +89,13 @@ but is accepted. A new password may be at most 511 bytes long and must not
 contain a NUL byte; a longer line is refused rather than cut short. The file
 to import is checked before any password is asked for, and an existing file
 at the database path is never overwritten, even one that appears while the
-password is being typed.
+password is being typed. The password of an encrypted backup is read from
+stdin; an empty line is accepted for a legacy backup with an empty password.
 .TP
 .B \-\-export
-Export tokens to a backup file. New encryption passwords must be nonempty,
-contain no NUL bytes, and fit in 511 bytes. An empty line is accepted
-when importing a legacy encrypted backup with an empty password. Requires
+Export tokens to a backup file. The encryption password of an encrypted
+export is read from stdin; it must be nonempty, contain no NUL bytes, and fit
+in 511 bytes. Requires
 .BR \-\-type .
 .TP
 .B \-\-export-settings
@@ -156,10 +157,14 @@ directory on Flatpak. An explicit directory must be accessible to the process.
 A destination error aborts the export.
 .TP
 .BR \-p ", " \-\-password-file " " \fIPATH\fR
-Read the database decryption password from the first line of
+Read the database password from the first line of
 .I PATH
-in place of keyring access or prompting on stdin. The file must be a regular file (not a
-symlink) with mode
+in place of keyring access or prompting on stdin. This covers the password of
+a database being created by
+.BR \-\-import ;
+the password of an encrypted file being imported or exported is still read
+from stdin. The keyring is neither read nor updated. The file must be a
+regular file (not a symlink) with mode
 .B 0600
 or stricter.
 .TP
@@ -191,8 +196,9 @@ Get the current OTP as a JSON object for scripting:
 Import an Aegis encrypted backup:
 .B otpclient-cli \-\-import \-\-type aegis_encrypted \-\-file aegis.json
 .TP
-Export to a 2FAS plain backup in /tmp:
-.B otpclient-cli \-\-export \-\-type twofas_plain \-o /tmp
+Export to a 2FAS plain backup in ~/backups (in the Flatpak build, /tmp and
+any directory the sandbox has no access to are private to the sandbox):
+.B otpclient-cli \-\-export \-\-type twofas_plain \-o ~/backups
 .TP
 Use a passphrase file (chmod 0600) instead of stdin:
 .B otpclient-cli \-\-show \-a alice \-p ~/.config/otpclient/passphrase

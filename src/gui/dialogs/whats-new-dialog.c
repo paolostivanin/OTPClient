@@ -117,7 +117,9 @@ static const PageInfo whats_new_pages[] = {
         "folder-download-symbolic",
         N_("Import and Restore"),
         N_("You can restore a backup from Settings even when no database "
-           "is open. The import preview counts skipped Google migration "
+           "is open. Restoring a .bak file asks where to save a copy and "
+           "opens the copy, so the backup itself stays untouched. The "
+           "import preview counts skipped Google migration "
            "entries once and reports Aegis group memberships that could "
            "not be kept. Use the eye button to reveal a seed when adding "
            "a token manually.")
@@ -127,7 +129,9 @@ static const PageInfo whats_new_pages[] = {
         N_("Find the Right Token"),
         N_("Desktop search results now show the issuer and database name. "
            "On the command line, add --group to a show command to filter "
-           "results by group before generating codes.")
+           "results by group before generating codes. If you script the "
+           "CLI, check the release notes: some option combinations are "
+           "now refused.")
     },
 };
 
