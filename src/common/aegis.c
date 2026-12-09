@@ -398,14 +398,17 @@ export_aegis (const gchar   *export_path,
         key_nonce = g_malloc0 (AEGIS_NONCE_SIZE);
         gcry_create_nonce (key_nonce, AEGIS_NONCE_SIZE);
 
+        /* gcry_random_bytes_secure aborts instead of returning NULL when the
+         * secure pool is exhausted, so allocate and fill in two steps. */
         wrapping_key = gcry_calloc_secure (AEGIS_KEY_SIZE, 1);
-        vault_key = gcry_random_bytes_secure (AEGIS_KEY_SIZE, GCRY_STRONG_RANDOM);
+        vault_key = gcry_calloc_secure (AEGIS_KEY_SIZE, 1);
         if (wrapping_key == NULL || vault_key == NULL) {
             json_decref (slots_arr);
             g_set_error (&err, secmem_alloc_error_gquark (), SECMEM_ALLOC_ERRCODE,
                          "Couldn't allocate secure memory for Aegis encryption keys.");
             goto cleanup_and_exit;
         }
+        gcry_randomize (vault_key, AEGIS_KEY_SIZE, GCRY_STRONG_RANDOM);
         // gcry_kdf_derive expects the password length in BYTES, not Unicode characters.
         gpg_error_t gpg_err = gcry_kdf_derive (password, strlen (password), GCRY_KDF_SCRYPT, 32768, salt, AEGIS_SALT_SIZE,  1, AEGIS_KEY_SIZE, wrapping_key);
         if (gpg_err) {
@@ -755,9 +758,13 @@ parse_aegis_json_data (const gchar *data,
                 json_array_foreach (memberships, index, member) {
                     const gchar *id = json_string_value (member);
                     const gchar *name = id ? g_hash_table_lookup (group_names, id) : NULL;
-                    if (name != NULL && otp->group == NULL)
+                    /* Unnamed or unknown groups carry nothing to keep, and a
+                     * repeat of the group already chosen loses nothing. */
+                    if (name == NULL)
+                        continue;
+                    if (otp->group == NULL)
                         otp->group = g_strdup (name);
-                    else
+                    else if (g_strcmp0 (otp->group, name) != 0)
                         lost_membership = TRUE;
                 }
                 if (lost_membership)

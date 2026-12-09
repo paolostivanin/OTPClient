@@ -114,17 +114,26 @@ test_aegis_v3_groups (void)
     gchar *dir = NULL;
     gchar *path = write_tmp_json ("groups.json",
         "{\"db\":{\"version\":3,\"groups\":[{\"uuid\":\"g1\",\"name\":\"Work\"},"
-        "{\"uuid\":\"g2\",\"name\":\"Personal\"}],\"entries\":[{\"type\":\"totp\","
+        "{\"uuid\":\"g2\",\"name\":\"Personal\"},{\"uuid\":\"g3\",\"name\":\"\"}],\"entries\":[{\"type\":\"totp\","
         "\"name\":\"alice\",\"groups\":[\"unknown\",\"g2\",\"g1\"],\"info\":{\"secret\":\"JBSWY3DPEHPK3PXP\","
+        "\"digits\":6,\"period\":30,\"algo\":\"SHA1\"}},{\"type\":\"totp\","
+        "\"name\":\"bob\",\"groups\":[\"g3\",\"g1\",\"g1\"],\"info\":{\"secret\":\"JBSWY3DPEHPK3PXP\","
         "\"digits\":6,\"period\":30,\"algo\":\"SHA1\"}}]}}", &dir);
     g_autoptr (OtpImportDiagnostics) diagnostics = otp_import_diagnostics_new ();
     g_autoptr (GError) err = NULL;
     GSList *otps = get_aegis_data_full (path, NULL, DEFAULT_MEMLOCK_VALUE, 0, diagnostics, &err);
     g_assert_no_error (err);
-    g_assert_cmpuint (g_slist_length (otps), ==, 1);
-    g_assert_cmpstr (((otp_t *) otps->data)->group, ==, "Personal");
+    g_assert_cmpuint (g_slist_length (otps), ==, 2);
+    for (GSList *l = otps; l != NULL; l = l->next) {
+        otp_t *otp = l->data;
+        g_assert_cmpstr (otp->group, ==, g_strcmp0 (otp->account_name, "alice") == 0 ? "Personal" : "Work");
+    }
     g_assert_cmpuint (diagnostics->skipped_invalid, ==, 0);
+    /* Only alice really loses a group; bob's unnamed and repeated groups
+     * leave nothing behind, so they get no note. */
+    g_assert_cmpuint (diagnostics->issues->len, ==, 1);
     g_autofree gchar *details = otp_import_diagnostics_format (diagnostics);
+    g_assert_true (g_str_has_prefix (details, "Entry 1:"));
     g_assert_nonnull (strstr (details, "group"));
     g_assert_null (strstr (details, "more."));
     free_otps_gslist (otps);
