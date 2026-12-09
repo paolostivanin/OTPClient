@@ -95,7 +95,7 @@ stdin; an empty line is accepted for a legacy backup with an empty password.
 .B \-\-export
 Export tokens to a backup file. The encryption password of an encrypted
 export is read from stdin; it must be nonempty, contain no NUL bytes, and fit
-in 511 bytes. Requires
+in 511 bytes. On a terminal it is asked twice and must match. Requires
 .BR \-\-type .
 .TP
 .B \-\-export-settings

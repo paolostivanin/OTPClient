@@ -709,6 +709,41 @@ test_cli_create_database_tty (gconstpointer data)
     review_fixture_clear (&fixture);
 }
 
+/* An encrypted export typed on a terminal is asked twice: a typo would
+ * otherwise lock the export behind a password nobody knows. */
+static void
+test_cli_export_password_tty (gconstpointer data)
+{
+    gboolean mismatch = GPOINTER_TO_UINT (data);
+    ReviewFixture fixture;
+    review_fixture_init (&fixture);
+    const gchar *args[] = { REVIEW_CLI_PATH, "--database", fixture.path, "--password-file", fixture.password_path,
+                            "--export", "--type", "aegis_encrypted", "--output-dir", fixture.dir, NULL };
+    const gchar *prompts[] = { "Type the export encryption password: ", CONFIRM_PROMPT, NULL };
+    const gchar *answers[] = { STRONG_PASSWORD, mismatch ? "Tq7-vN2k-Lp9x-Rw4n" : STRONG_PASSWORD, NULL };
+    CliRun run;
+    run_cli_on_tty (args, prompts, answers, &run);
+    g_assert_null (strstr (run.tty->str, STRONG_PASSWORD));
+    g_autofree gchar *exported = g_build_filename (fixture.dir, "aegis_exports.json.aes", NULL);
+    if (mismatch) {
+        g_assert_false (g_spawn_check_wait_status (run.status, NULL));
+        g_assert_true (g_str_has_suffix (run.err->str, "Passwords do not match.\n"));
+        g_assert_false (g_file_test (exported, G_FILE_TEST_EXISTS));
+    } else {
+        if (!g_spawn_check_wait_status (run.status, NULL))
+            g_test_message ("Terminal: %s\nStderr: %s", run.tty->str, run.err->str);
+        g_assert_true (g_spawn_check_wait_status (run.status, NULL));
+        GError *err = NULL;
+        GSList *tokens = get_data_from_provider (AEGIS_ENC_ACTION_NAME, exported, STRONG_PASSWORD,
+                                                 DEFAULT_MEMLOCK_VALUE, 0, &err);
+        g_assert_no_error (err);
+        g_assert_cmpuint (g_slist_length (tokens), ==, 1);
+        free_otps_gslist (tokens);
+    }
+    cli_run_clear (&run);
+    review_fixture_clear (&fixture);
+}
+
 /* What does not change on a terminal: an existing database asks once with
  * the decryption prompt, --password-file is read once without a prompt, and
  * an import file that cannot be read fails before any prompt, without a
@@ -1122,6 +1157,8 @@ main (int argc, char **argv)
     g_test_add_func ("/flows/cli-group-selection", test_cli_group_selection);
     g_test_add_func ("/flows/cli-csv-neutralises-formulas", test_cli_csv_neutralises_formulas);
     g_test_add_func ("/flows/cli-export-destinations", test_cli_export_destinations);
+    g_test_add_data_func ("/flows/cli-export-password-tty/match", GUINT_TO_POINTER (0), test_cli_export_password_tty);
+    g_test_add_data_func ("/flows/cli-export-password-tty/mismatch", GUINT_TO_POINTER (1), test_cli_export_password_tty);
     g_test_add_func ("/flows/cli-json-with-tty-password", test_cli_json_with_tty_password);
     g_test_add_func ("/flows/cli-encrypted-import-and-export-passwords", test_cli_encrypted_import_and_export_passwords);
     g_test_add_func ("/flows/cli-output-and-import", test_cli_output_and_import);

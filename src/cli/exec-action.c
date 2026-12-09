@@ -38,6 +38,7 @@ static gboolean  import_tokens (CmdlineOpts *opts, DatabaseData *db_data, gboole
 static gboolean  export_tokens (CmdlineOpts *opts, DatabaseData *db_data);
 
 static gchar    *get_new_db_pwd        (int password_fd);
+static gchar    *confirm_new_pwd       (gchar *pwd, int password_fd);
 
 static gboolean  import_type_is_encrypted (const gchar *type);
 
@@ -424,7 +425,8 @@ export_tokens (CmdlineOpts *opts, DatabaseData *db_data)
     }
     gchar *pwd = NULL;
     if (encrypted) {
-        pwd = get_pwd (_("Type the export encryption password: "), STDIN_FILENO, PASSWORD_NEW);
+        pwd = confirm_new_pwd (get_pwd (_("Type the export encryption password: "), STDIN_FILENO, PASSWORD_NEW),
+                               STDIN_FILENO);
         if (pwd == NULL)
             return FALSE;
     }
@@ -514,6 +516,31 @@ resolve_db_path (const gchar *database_arg)
     return typed;
 }
 
+/* On a terminal, ask for a new password a second time and free it when the
+ * two differ, so a typo cannot lock a new database or an encrypted export.
+ * Piped and --password-file input is read once so scripts keep working. */
+static gchar *
+confirm_new_pwd (gchar *pwd, int password_fd)
+{
+    if (pwd == NULL || !isatty (password_fd))
+        return pwd;
+
+    gchar *confirm = get_pwd (_("Confirm the password: "), password_fd, PASSWORD_NEW);
+    gboolean match = confirm != NULL && strcmp (pwd, confirm) == 0;
+    if (confirm != NULL) {
+        explicit_bzero (confirm, strlen (confirm));
+        gcry_free (confirm);
+        if (!match) {
+            g_printerr ("%s\n", _("Passwords do not match."));
+        }
+    }
+    if (!match) {
+        explicit_bzero (pwd, strlen (pwd));
+        gcry_free (pwd);
+        return NULL;
+    }
+    return pwd;
+}
 
 /* Reads the password for a database that is about to be created. On a
  * terminal it asks twice, because a typo here locks the user out of the new
@@ -522,29 +549,13 @@ resolve_db_path (const gchar *database_arg)
 static gchar *
 get_new_db_pwd (int password_fd)
 {
-    /* Strict: the comparison below and the KDF see C strings, so a value the
+    /* Strict: the confirmation and the KDF see C strings, so a value the
      * reader would have to cut, at its size limit or at a NUL byte, must not
      * become the password of a database nobody has opened yet. */
-    gchar *pwd = get_pwd (_("Choose a password for the new database: "), password_fd, PASSWORD_NEW);
+    gchar *pwd = confirm_new_pwd (get_pwd (_("Choose a password for the new database: "), password_fd, PASSWORD_NEW),
+                                  password_fd);
     if (pwd == NULL) {
         return NULL;
-    }
-
-    if (isatty (password_fd)) {
-        gchar *confirm = get_pwd (_("Confirm the password: "), password_fd, PASSWORD_NEW);
-        gboolean match = confirm != NULL && strcmp (pwd, confirm) == 0;
-        if (confirm != NULL) {
-            explicit_bzero (confirm, strlen (confirm));
-            gcry_free (confirm);
-            if (!match) {
-                g_printerr ("%s\n", _("Passwords do not match."));
-            }
-        }
-        if (!match) {
-            explicit_bzero (pwd, strlen (pwd));
-            gcry_free (pwd);
-            return NULL;
-        }
     }
 
     const gchar *hint = NULL;
