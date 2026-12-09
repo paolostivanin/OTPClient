@@ -235,19 +235,27 @@ fill_totp_row (json_t *obj, gboolean show_next, json_t *row)
 
 
 /* RFC 4180-style CSV escaping: wrap in quotes when the field contains
- * a comma, quote, CR, or LF; double any embedded quote. */
+ * a comma, quote, CR, or LF; double any embedded quote. A spreadsheet
+ * reads a field starting with =, +, -, @, tab or CR as a formula, so such
+ * a field gets a leading apostrophe and opening the export cannot run a
+ * formula planted in an account or issuer name. */
 void
 csv_append_field (GString *out, const gchar *value)
 {
     if (value == NULL || value[0] == '\0')
         return;
 
+    gboolean formula = strchr ("=+-@\t\r", value[0]) != NULL;
     gboolean needs_quoting = (strpbrk (value, ",\"\r\n") != NULL);
     if (!needs_quoting) {
+        if (formula)
+            g_string_append_c (out, '\'');
         g_string_append (out, value);
         return;
     }
     g_string_append_c (out, '"');
+    if (formula)
+        g_string_append_c (out, '\'');
     for (const gchar *p = value; *p != '\0'; p++) {
         if (*p == '"')
             g_string_append (out, "\"\"");

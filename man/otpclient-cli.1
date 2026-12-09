@@ -174,6 +174,8 @@ Output format for
 Accepted values:
 .BR table " (default), " json " or " csv .
 JSON output is a single document; CSV output starts with a header row.
+A CSV field starting with =, +, \-, @, tab or carriage return gets a leading
+apostrophe, so a spreadsheet does not read it as a formula.
 Prompts and diagnostics go to stderr. All show formats display assigned groups.
 HOTP counters are saved before output. The counter field contains the next
 unused counter, matching the GUI.

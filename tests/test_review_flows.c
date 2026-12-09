@@ -364,6 +364,37 @@ test_cli_group_selection (void)
     review_fixture_clear (&fixture);
 }
 
+/* CSV output is often opened in a spreadsheet. A name that would read as a
+ * formula there gets a leading apostrophe; other fields are unchanged. */
+static void
+test_cli_csv_neutralises_formulas (void)
+{
+    ReviewFixture fixture;
+    review_fixture_init (&fixture);
+    json_array_append_new (fixture.db->in_memory_json_data,
+        build_json_obj ("TOTP", "=SUM(A1,A2)", "@Example", REVIEW_SECRET, 6, "SHA1", 30, 0, "+Work"));
+    GError *error = NULL;
+    update_db (fixture.db, &error);
+    g_assert_no_error (error);
+
+    gchar *err = NULL;
+    const gchar *list_args[] = {"--list", "--output=csv", NULL};
+    g_autofree gchar *list = review_cli (&fixture, list_args, TRUE, &err);
+    g_assert_cmpstr (err, ==, "");
+    g_clear_pointer (&err, g_free);
+    g_assert_nonnull (strstr (list, "\nalice,Example,,HOTP\n"));
+    g_assert_nonnull (strstr (list, "\n\"'=SUM(A1,A2)\",'@Example,'+Work,TOTP\n"));
+
+    const gchar *show_args[] = {"--show", "--issuer=@Example", "--output=csv", NULL};
+    g_autofree gchar *show = review_cli (&fixture, show_args, TRUE, &err);
+    g_assert_cmpstr (err, ==, "");
+    g_clear_pointer (&err, g_free);
+    g_assert_true (g_str_has_prefix (show, "type,account,issuer,current,validity_seconds,counter,next,group\n"
+                                           "TOTP,\"'=SUM(A1,A2)\",'@Example,"));
+    g_assert_true (g_str_has_suffix (show, ",'+Work\n"));
+    review_fixture_clear (&fixture);
+}
+
 /* A private keyfile backend enables Secret Service for the subprocess;
  * an explicit password file must avoid both lookup and storage. */
 static void
@@ -1089,6 +1120,7 @@ main (int argc, char **argv)
 #ifdef REVIEW_CLI_PATH
     g_test_add_func ("/flows/cli-password-file-precedence", test_cli_password_file_precedence);
     g_test_add_func ("/flows/cli-group-selection", test_cli_group_selection);
+    g_test_add_func ("/flows/cli-csv-neutralises-formulas", test_cli_csv_neutralises_formulas);
     g_test_add_func ("/flows/cli-export-destinations", test_cli_export_destinations);
     g_test_add_func ("/flows/cli-json-with-tty-password", test_cli_json_with_tty_password);
     g_test_add_func ("/flows/cli-encrypted-import-and-export-passwords", test_cli_encrypted_import_and_export_passwords);
