@@ -243,6 +243,117 @@ test_token_identity_ambiguous_rejected (void)
     json_decref (root);
 }
 
+static OtpSearchEntry *
+make_alice_entry (void)
+{
+    OtpSearchEntry *entry = g_new0 (OtpSearchEntry, 1);
+    entry->id = g_strdup ("0:0");
+    entry->label = g_strdup ("alice");
+    entry->issuer = g_strdup ("Example");
+    entry->db_name = g_strdup ("Work");
+    entry->label_fold = g_strdup ("alice");
+    entry->issuer_fold = g_strdup ("example");
+    entry->db_path = g_strdup ("/synthetic-test.enc");
+    return entry;
+}
+
+/* Park a query on an in-flight reload that already holds a matching entry,
+ * optionally change the configured databases while it waits, then let the
+ * reload finish. Returns the number of results the frontend received. */
+static guint
+parked_query_results (gboolean kde, gboolean revoke)
+{
+    g_clear_pointer (&cached_entries, g_ptr_array_unref);
+    cached_at = 0;
+    EntriesReload *reload = g_new0 (EntriesReload, 1);
+    reload->entries = g_ptr_array_new_with_free_func ((GDestroyNotify) otp_search_entry_free);
+    g_ptr_array_add (reload->entries, make_alice_entry ());
+    reload->generation = delivery_generation;
+    reload->total = 1;
+    reload->cur_path = "/synthetic-test.enc";
+    entries_reload = reload;
+    entries_reload_arm_keyring_guard (reload);
+
+    done = FALSE;
+    reply = NULL;
+    const gchar *query = "otp alice";
+    g_auto (GStrv) terms = g_strsplit (query, " ", -1);
+    g_dbus_connection_call (test_bus, g_dbus_connection_get_unique_name (test_bus),
+        kde ? KRUNNER_PATH : GNOME_PATH,
+        kde ? "org.kde.krunner1" : "org.gnome.Shell.SearchProvider2",
+        kde ? "Match" : "GetInitialResultSet",
+        kde ? g_variant_new ("(s)", query) : g_variant_new ("(^as)", terms),
+        NULL, G_DBUS_CALL_FLAGS_NONE, 3000, NULL, call_done, NULL);
+    while (reload->waiters == NULL)
+        g_main_context_iteration (NULL, TRUE);
+    g_assert_false (done);
+
+    if (revoke) {
+        g_settings_set_value (provider_settings, "db-list",
+                              g_variant_new_parsed ("[('Other', '/other.enc')]"));
+        g_assert_null (entries_reload);
+    }
+    /* What the keyring callback does once the last database is through. */
+    entries_reload_complete (reload);
+    while (!done)
+        g_main_context_iteration (NULL, TRUE);
+    g_assert_no_error (call_error);
+    g_autoptr (GVariant) matches = g_variant_get_child_value (reply, 0);
+    guint n = (guint) g_variant_n_children (matches);
+    g_clear_pointer (&reply, g_variant_unref);
+    if (revoke) {
+        g_assert_null (cached_entries);
+        g_settings_reset (provider_settings, "db-list");
+    }
+    return n;
+}
+
+/* A query parked while a reload waits on the keyring must not be answered
+ * with results built for a configuration that changed meanwhile. */
+static void
+test_parked_query_revoked (gconstpointer data)
+{
+    gboolean kde = GPOINTER_TO_INT (data);
+    g_settings_set_boolean (provider_settings, "secret-service", TRUE);
+    g_settings_set_boolean (provider_settings, "search-provider-enabled", TRUE);
+    g_settings_set_string (provider_settings, "search-provider-keyword", "otp");
+
+    g_assert_cmpuint (parked_query_results (kde, FALSE), ==, 1);
+    g_assert_cmpuint (parked_query_results (kde, TRUE), ==, 0);
+    g_clear_pointer (&cached_entries, g_ptr_array_unref);
+    activation_capabilities_clear ();
+}
+
+/* A change notification that leaves the value as it was (the GUI rewrites
+ * db-list while it fills its sidebar) keeps the caches. */
+static void
+test_unchanged_setting_keeps_cache (void)
+{
+    g_settings_set_boolean (provider_settings, "secret-service", TRUE);
+    g_settings_set_boolean (provider_settings, "search-provider-enabled", TRUE);
+    seed_cached_entry ();
+    DatabaseData *db = database_data_new ("/synthetic-test.enc", DEFAULT_MEMLOCK_VALUE);
+    db->has_cached_key = TRUE;
+    db->cached_key = gcry_calloc_secure (1, sizeof *db->cached_key);
+    kdf_cache_capture_from_db_data (db, db->db_path);
+    database_data_free (db);
+
+    guint64 before = delivery_generation;
+    g_autoptr (GVariant) list = g_settings_get_value (provider_settings, "db-list");
+    g_settings_set_value (provider_settings, "db-list", list);
+    on_provider_settings_changed (provider_settings, "db-list", NULL);
+    g_assert_cmpuint (delivery_generation, ==, before);
+    g_assert_nonnull (cached_entries);
+    g_assert_cmpuint (g_hash_table_size (g_kdf_cache), ==, 1);
+
+    g_settings_set_value (provider_settings, "db-list",
+                          g_variant_new_parsed ("[('Other', '/other.enc')]"));
+    g_assert_cmpuint (delivery_generation, >, before);
+    g_assert_null (cached_entries);
+    g_assert_true (g_kdf_cache == NULL || g_hash_table_size (g_kdf_cache) == 0);
+    g_settings_reset (provider_settings, "db-list");
+}
+
 int
 main (int argc, char **argv)
 {
@@ -266,6 +377,9 @@ main (int argc, char **argv)
     g_test_add_data_func ("/search-provider/reload/db-path", "db-path", test_revoked_reload);
     g_test_add_func ("/search-provider/token-identity", test_token_identity_unambiguous);
     g_test_add_func ("/search-provider/token-identity-ambiguous", test_token_identity_ambiguous_rejected);
+    g_test_add_data_func ("/search-provider/parked-query/gnome", GINT_TO_POINTER (FALSE), test_parked_query_revoked);
+    g_test_add_data_func ("/search-provider/parked-query/krunner", GINT_TO_POINTER (TRUE), test_parked_query_revoked);
+    g_test_add_func ("/search-provider/unchanged-setting-keeps-cache", test_unchanged_setting_keeps_cache);
     int result = g_test_run ();
     g_dbus_connection_unregister_object (test_bus, gn);
     g_dbus_connection_unregister_object (test_bus, kn);

@@ -2248,6 +2248,49 @@ otpclient_window_add_database (OTPClientWindow *self,
     sync_primary_flags (self);
 }
 
+void
+otpclient_window_load_databases (OTPClientWindow *self,
+                                 GPtrArray       *db_list)
+{
+    g_return_if_fail (OTPCLIENT_IS_WINDOW (self));
+    g_return_if_fail (db_list != NULL);
+
+    /* Adding entries one at a time rewrote db-list once per entry, each time
+     * with a shorter list than the stored one, and every write reset the
+     * desktop search provider. The list came from the setting, so it is only
+     * written back when duplicate paths had to be dropped. */
+    GListModel *model = G_LIST_MODEL (self->db_store);
+    guint skipped = 0;
+    for (guint i = 0; i < db_list->len; i++) {
+        DatabaseEntry *entry = g_ptr_array_index (db_list, i);
+        const gchar *path = database_entry_get_path (entry);
+        gboolean duplicate = FALSE;
+        guint n = g_list_model_get_n_items (model);
+        for (guint j = 0; j < n && !duplicate; j++) {
+            g_autoptr (DatabaseEntry) existing = g_list_model_get_item (model, j);
+            duplicate = g_strcmp0 (database_entry_get_path (existing), path) == 0;
+        }
+        if (duplicate) {
+            skipped++;
+            continue;
+        }
+        g_autoptr (DatabaseEntry) copy = database_entry_new (database_entry_get_name (entry), path);
+        g_list_store_append (self->db_store, copy);
+    }
+    if (skipped > 0)
+        gui_misc_save_db_list (self->db_store);
+    otpclient_window_invalidate_cross_db (self);
+
+    g_autofree gchar *current_primary = gui_misc_get_db_path_from_cfg ();
+    if ((current_primary == NULL || current_primary[0] == '\0') &&
+        g_list_model_get_n_items (model) > 0) {
+        g_autoptr (DatabaseEntry) first = g_list_model_get_item (model, 0);
+        gui_misc_save_db_path_to_cfg (database_entry_get_path (first));
+    }
+
+    sync_primary_flags (self);
+}
+
 GListStore *
 otpclient_window_get_db_store (OTPClientWindow *self)
 {

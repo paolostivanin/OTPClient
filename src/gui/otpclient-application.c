@@ -1377,13 +1377,7 @@ init_database_prepare (OTPClientApplication *self)
     }
 
     /* Populate sidebar with all known databases */
-    for (guint i = 0; i < db_list->len; i++)
-    {
-        DatabaseEntry *entry = g_ptr_array_index (db_list, i);
-        otpclient_window_add_database (self->window,
-                                       database_entry_get_name (entry),
-                                       database_entry_get_path (entry));
-    }
+    otpclient_window_load_databases (self->window, db_list);
 
     /* Find and select the primary database */
     g_autofree gchar *primary_path = gui_misc_get_db_path_from_cfg ();

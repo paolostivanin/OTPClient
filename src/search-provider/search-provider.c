@@ -1119,11 +1119,38 @@ provider_access_allowed (void)
            g_keyword_fold != NULL && g_keyword_fold[0] != '\0';
 }
 
+static const gchar *const provider_setting_keys[] = {
+    "search-provider-enabled", "search-provider-keyword", "secret-service", "db-list", "db-path"
+};
+/* Last value seen per key above, so a write that stores the same value (the
+ * GUI rewrites db-list as it starts) does not throw away the key cache and
+ * force a fresh Argon2id derivation per database on the next search. */
+static GVariant *provider_setting_values[G_N_ELEMENTS (provider_setting_keys)];
+
+static gboolean
+provider_setting_unchanged (GSettings   *settings,
+                            const gchar *key)
+{
+    for (guint i = 0; i < G_N_ELEMENTS (provider_setting_keys); i++) {
+        if (g_strcmp0 (provider_setting_keys[i], key) != 0)
+            continue;
+        GVariant *value = g_settings_get_value (settings, key);
+        gboolean same = provider_setting_values[i] != NULL &&
+                        g_variant_equal (provider_setting_values[i], value);
+        g_clear_pointer (&provider_setting_values[i], g_variant_unref);
+        provider_setting_values[i] = value;
+        return same;
+    }
+    return FALSE;
+}
+
 static void
-on_provider_settings_changed (GSettings *settings G_GNUC_UNUSED,
-                              const gchar *key G_GNUC_UNUSED,
+on_provider_settings_changed (GSettings *settings,
+                              const gchar *key,
                               gpointer data G_GNUC_UNUSED)
 {
+    if (provider_setting_unchanged (settings, key))
+        return;
     delivery_generation++;
     if (entries_reload != NULL) {
         EntriesReload *old = g_steal_pointer (&entries_reload);
@@ -1141,17 +1168,17 @@ on_provider_settings_changed (GSettings *settings G_GNUC_UNUSED,
 static void
 watch_provider_settings (void)
 {
-    static const gchar *const keys[] = {
-        "search-provider-enabled", "search-provider-keyword", "secret-service", "db-list", "db-path"
-    };
     provider_settings = gsettings_common_get_settings ();
     if (provider_settings != NULL) {
-        for (guint i = 0; i < G_N_ELEMENTS (keys); i++) {
-            g_autofree gchar *signal = g_strconcat ("changed::", keys[i], NULL);
+        for (guint i = 0; i < G_N_ELEMENTS (provider_setting_keys); i++) {
+            const gchar *key = provider_setting_keys[i];
+            g_autofree gchar *signal = g_strconcat ("changed::", key, NULL);
             g_signal_connect (provider_settings, signal, G_CALLBACK (on_provider_settings_changed), NULL);
             /* GSettings guarantees notifications for keys read on this instance
-             * after connecting the handler. */
-            g_variant_unref (g_settings_get_value (provider_settings, keys[i]));
+             * after connecting the handler. The value read here is also the
+             * baseline the handler compares against. */
+            g_clear_pointer (&provider_setting_values[i], g_variant_unref);
+            provider_setting_values[i] = g_settings_get_value (provider_settings, key);
         }
     }
     load_keyword_config ();
@@ -2259,6 +2286,8 @@ main (int    argc,
     rate_buckets_clear ();
     activation_capabilities_clear ();
     g_clear_object (&provider_settings);
+    for (guint i = 0; i < G_N_ELEMENTS (provider_setting_values); i++)
+        g_clear_pointer (&provider_setting_values[i], g_variant_unref);
     g_clear_pointer (&g_keyword, g_free);
     g_clear_pointer (&g_keyword_fold, g_free);
     g_main_loop_unref (main_loop);
