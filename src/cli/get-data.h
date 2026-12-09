@@ -19,4 +19,6 @@ void list_all_acc_iss   (DatabaseData *db_data,
 void csv_append_field   (GString      *out,
                          const gchar  *value);
 
+gchar *cli_printable    (const gchar  *text);
+
 G_END_DECLS

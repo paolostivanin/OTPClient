@@ -395,6 +395,49 @@ test_cli_csv_neutralises_formulas (void)
     review_fixture_clear (&fixture);
 }
 
+/* Table output goes to a terminal, so an escape sequence planted in a token
+ * name is shown as replacement characters instead of being run. JSON keeps
+ * the name as stored. */
+static void
+test_cli_table_hides_control_characters (void)
+{
+    ReviewFixture fixture;
+    review_fixture_init (&fixture);
+    json_array_append_new (fixture.db->in_memory_json_data,
+        build_json_obj ("TOTP", "carol\x1b]0;pwned\x07", "Evil\xc2\x9b" "2J", REVIEW_SECRET, 6, "SHA1", 30, 0, "\rWork"));
+    GError *error = NULL;
+    update_db (fixture.db, &error);
+    g_assert_no_error (error);
+
+#define REPLACEMENT "\xef\xbf\xbd"
+    gchar *err = NULL;
+    const gchar *list_args[] = {"--list", NULL};
+    g_autofree gchar *list = review_cli (&fixture, list_args, TRUE, &err);
+    g_assert_cmpstr (err, ==, "");
+    g_clear_pointer (&err, g_free);
+    g_assert_nonnull (strstr (list, "\ncarol" REPLACEMENT "]0;pwned" REPLACEMENT " | Evil" REPLACEMENT "2J | "
+                                    REPLACEMENT "Work\n"));
+    g_assert_nonnull (strstr (list, "\nalice | Example | \n"));
+
+    const gchar *show_args[] = {"--show", "--account", "carol\x1b]0;pwned\x07", "--output=table", NULL};
+    g_autofree gchar *show = review_cli (&fixture, show_args, TRUE, &err);
+    g_assert_cmpstr (err, ==, "");
+    g_clear_pointer (&err, g_free);
+    g_assert_nonnull (strstr (show, "Group: " REPLACEMENT "Work\n"));
+    for (const gchar *out = list; out != NULL; out = out == list ? show : NULL)
+        for (const gchar *p = out; *p != '\0'; p++)
+            g_assert_true (*p == '\n' || !g_ascii_iscntrl (*p));
+#undef REPLACEMENT
+
+    const gchar *json_args[] = {"--list", "--output=json", NULL};
+    g_autofree gchar *json = review_cli (&fixture, json_args, TRUE, &err);
+    g_assert_cmpstr (err, ==, "");
+    g_free (err);
+    json_auto_t *rows = json_loads (json, 0, NULL);
+    g_assert_cmpstr (json_string_value (json_object_get (json_array_get (rows, 1), "account")), ==, "carol\x1b]0;pwned\x07");
+    review_fixture_clear (&fixture);
+}
+
 /* A private keyfile backend enables Secret Service for the subprocess;
  * an explicit password file must avoid both lookup and storage. */
 static void
@@ -1156,6 +1199,7 @@ main (int argc, char **argv)
     g_test_add_func ("/flows/cli-password-file-precedence", test_cli_password_file_precedence);
     g_test_add_func ("/flows/cli-group-selection", test_cli_group_selection);
     g_test_add_func ("/flows/cli-csv-neutralises-formulas", test_cli_csv_neutralises_formulas);
+    g_test_add_func ("/flows/cli-table-hides-control-characters", test_cli_table_hides_control_characters);
     g_test_add_func ("/flows/cli-export-destinations", test_cli_export_destinations);
     g_test_add_data_func ("/flows/cli-export-password-tty/match", GUINT_TO_POINTER (0), test_cli_export_password_tty);
     g_test_add_data_func ("/flows/cli-export-password-tty/mismatch", GUINT_TO_POINTER (1), test_cli_export_password_tty);

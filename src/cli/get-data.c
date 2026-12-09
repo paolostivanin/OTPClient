@@ -100,15 +100,14 @@ show_token (DatabaseData *db_data, const gchar *account, const gchar *issuer, co
                 }
                 g_string_append_c (output, '\n');
             } else {
-                const gchar *account_name = json_string_value (
-                    json_object_get (row, "account"));
-                const gchar *issuer_name = json_string_value (
-                    json_object_get (row, "issuer"));
+                g_autofree gchar *account_name = cli_printable (json_string_value (
+                    json_object_get (row, "account")));
+                g_autofree gchar *issuer_name = cli_printable (json_string_value (
+                    json_object_get (row, "issuer")));
                 g_string_append_printf (output, _("Account: %s | Issuer: %s\n"),
-                                        account_name != NULL ? account_name : "",
-                                        issuer_name != NULL ? issuer_name : "");
-                const gchar *group_name = json_string_value (json_object_get (row, "group"));
-                if (group_name != NULL && *group_name != '\0')
+                                        account_name, issuer_name);
+                g_autofree gchar *group_name = cli_printable (json_string_value (json_object_get (row, "group")));
+                if (*group_name != '\0')
                     g_string_append_printf (output, _("Group: %s\n"), group_name);
             }
             if (format != OUTPUT_FORMAT_CSV && json_object_get (row, "counter") != NULL) {
@@ -181,13 +180,10 @@ list_all_acc_iss (DatabaseData *db_data,
     g_print ("%s", _("Account | Issuer | Group\n"));
     g_print ("=========================\n");
     json_array_foreach (db_data->in_memory_json_data, index, obj) {
-        const gchar *label = json_string_value (json_object_get (obj, "label"));
-        const gchar *issuer = json_string_value (json_object_get (obj, "issuer"));
-        const gchar *group = json_string_value (json_object_get (obj, "group"));
-        g_print ("%s | %s | %s\n",
-                 label ? label : "",
-                 issuer ? issuer : "",
-                 group ? group : "");
+        g_autofree gchar *label = cli_printable (json_string_value (json_object_get (obj, "label")));
+        g_autofree gchar *issuer = cli_printable (json_string_value (json_object_get (obj, "issuer")));
+        g_autofree gchar *group = cli_printable (json_string_value (json_object_get (obj, "group")));
+        g_print ("%s | %s | %s\n", label, issuer, group);
         g_print ("-------------------------\n");
     }
 }
@@ -231,6 +227,25 @@ fill_totp_row (json_t *obj, gboolean show_next, json_t *row)
     }
     json_object_set_new (row, "validity_seconds", json_integer (period - now % period));
     return TRUE;
+}
+
+
+/* Token names come from imported backups. Printed raw, an escape sequence
+ * in one could retitle the terminal, rewrite earlier lines or, on some
+ * terminals, set the clipboard. Table output, the format meant for a
+ * terminal, shows each control character as U+FFFD instead. */
+gchar *
+cli_printable (const gchar *text)
+{
+    if (text == NULL)
+        return g_strdup ("");
+    g_autofree gchar *valid = g_utf8_make_valid (text, -1);
+    GString *out = g_string_sized_new (strlen (valid));
+    for (const gchar *p = valid; *p != '\0'; p = g_utf8_next_char (p)) {
+        gunichar c = g_utf8_get_char (p);
+        g_string_append_unichar (out, g_unichar_iscntrl (c) ? 0xFFFD : c);
+    }
+    return g_string_free (out, FALSE);
 }
 
 

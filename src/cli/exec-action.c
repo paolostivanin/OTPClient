@@ -146,7 +146,9 @@ gboolean exec_action (CmdlineOpts  *cmdline_opts,
         g_print ("%s", _("Known databases:\n"));
         for (guint i = 0; i < db_list->len; i++) {
             DbListEntry *entry = g_ptr_array_index (db_list, i);
-            g_print ("  %s  ->  %s\n", entry->name, entry->path);
+            g_autofree gchar *name = cli_printable (entry->name);
+            g_autofree gchar *path = cli_printable (entry->path);
+            g_print ("  %s  ->  %s\n", name, path);
         }
         return TRUE;
     }
