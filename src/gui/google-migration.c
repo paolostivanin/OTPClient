@@ -42,15 +42,13 @@ free_payload_wiped (MigrationPayload *payload)
 }
 
 GSList *
-google_migration_decode_full (const gchar  *uri,
-                         guint        *invalid_count,
-                         guint        *batch_size,
-                         guint        *batch_index,
-                         OtpImportDiagnostics *diagnostics, GError **error)
+google_migration_decode_full (const gchar          *uri,
+                              guint                *batch_size,
+                              guint                *batch_index,
+                              OtpImportDiagnostics *diagnostics,
+                              GError              **error)
 {
     g_return_val_if_fail (error == NULL || *error == NULL, NULL);
-    if (invalid_count != NULL)
-        *invalid_count = 0;
     if (batch_size != NULL)
         *batch_size = 0;
     if (batch_index != NULL)
@@ -115,12 +113,10 @@ google_migration_decode_full (const gchar  *uri,
         *batch_index = (guint) payload->batch_index;
 
     GSList *result = NULL;
-    guint invalid = 0;
     for (gsize i = 0; i < payload->n_otp_parameters; i++) {
         MigrationPayload__OtpParameters *src = payload->otp_parameters[i];
         if (src == NULL || src->secret.data == NULL || src->secret.len == 0 ||
             src->name == NULL || src->name[0] == '\0') {
-            invalid++;
             otp_import_diagnostics_add (diagnostics, (guint) i, _("Invalid or unsupported Google migration token."));
             continue;
         }
@@ -145,8 +141,7 @@ google_migration_decode_full (const gchar  *uri,
                 break;
             default:
                 free_otp (otp);
-                invalid++;
-            otp_import_diagnostics_add (diagnostics, (guint) i, _("Invalid or unsupported Google migration token."));
+                otp_import_diagnostics_add (diagnostics, (guint) i, _("Invalid or unsupported Google migration token."));
                 continue;
         }
 
@@ -163,8 +158,7 @@ google_migration_decode_full (const gchar  *uri,
                 break;
             default:
                 free_otp (otp);
-                invalid++;
-            otp_import_diagnostics_add (diagnostics, (guint) i, _("Invalid or unsupported Google migration token."));
+                otp_import_diagnostics_add (diagnostics, (guint) i, _("Invalid or unsupported Google migration token."));
                 continue;
         }
 
@@ -176,7 +170,6 @@ google_migration_decode_full (const gchar  *uri,
         if (base32 == NULL || encode_error != NO_ERROR) {
             sensitive_free (base32);
             free_otp (otp);
-            invalid++;
             otp_import_diagnostics_add (diagnostics, (guint) i, _("Invalid or unsupported Google migration token."));
             continue;
         }
@@ -190,7 +183,6 @@ google_migration_decode_full (const gchar  *uri,
             !otp_validate_import_token (otp, &validation_error)) {
             g_clear_error (&validation_error);
             free_otp (otp);
-            invalid++;
             otp_import_diagnostics_add (diagnostics, (guint) i, _("Invalid or unsupported Google migration token."));
             continue;
         }
@@ -198,8 +190,6 @@ google_migration_decode_full (const gchar  *uri,
     }
 
     free_payload_wiped (payload);
-    if (invalid_count != NULL)
-        *invalid_count = invalid;
     if (result == NULL) {
         g_set_error (error, generic_error_gquark (), GENERIC_ERRCODE,
                      "Google migration payload contains no valid tokens.");
@@ -211,5 +201,9 @@ GSList *
 google_migration_decode (const gchar *uri, guint *invalid_count, guint *batch_size,
                          guint *batch_index, GError **error)
 {
-    return google_migration_decode_full (uri, invalid_count, batch_size, batch_index, NULL, error);
+    g_autoptr (OtpImportDiagnostics) diagnostics = otp_import_diagnostics_new ();
+    GSList *tokens = google_migration_decode_full (uri, batch_size, batch_index, diagnostics, error);
+    if (invalid_count != NULL)
+        *invalid_count = diagnostics->skipped_invalid;
+    return tokens;
 }

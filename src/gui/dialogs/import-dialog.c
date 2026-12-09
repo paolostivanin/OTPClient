@@ -53,7 +53,6 @@ typedef struct {
     GSList *otps;
     OtpImportDiagnostics *diagnostics;
     GError *error;
-    guint qr_invalid;
     guint qr_batch_size;
     guint qr_batch_index;
 } ImportParseResult;
@@ -296,7 +295,7 @@ show_import_preview (ImportDialog *self, GSList *otps, const gchar *details,
     g_autofree gchar *summary = g_strdup_printf (
         _("%u tokens found. %u exact duplicates are unchecked; %u possible account conflicts need review.%s"),
         g_slist_length (otps), exact_count, conflict_count,
-        details != NULL && details[0] != '\0' ? _(" Some source entries could not be imported; see the details below.") : "");
+        details != NULL && details[0] != '\0' ? _(" See the import details below.") : "");
     gtk_label_set_text (GTK_LABEL (self->preview_summary), summary);
     if (details != NULL && details[0] != '\0')
         gtk_label_set_text (GTK_LABEL (self->error_label), details);
@@ -391,7 +390,7 @@ import_parse_thread (GTask *task, gpointer source, gpointer task_data,
         if (uri != NULL) {
             if (g_str_has_prefix (uri, "otpauth-migration://"))
                 parsed->otps = google_migration_decode_full (
-                    uri, &parsed->qr_invalid, &parsed->qr_batch_size,
+                    uri, &parsed->qr_batch_size,
                     &parsed->qr_batch_index, parsed->diagnostics, &parsed->error);
             else
                 set_otps_from_uris_full (uri, &parsed->otps, parsed->diagnostics);
@@ -466,7 +465,7 @@ import_parse_done (GObject *source, GAsyncResult *result, gpointer user_data)
     }
     show_import_preview (self, parsed->otps, details, parsed->qr_batch_size,
                          parsed->qr_batch_index,
-                         parsed->diagnostics->skipped_invalid + parsed->qr_invalid);
+                         parsed->diagnostics->skipped_invalid);
     parsed->otps = NULL;
     import_parse_result_free (parsed);
 }

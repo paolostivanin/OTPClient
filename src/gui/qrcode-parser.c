@@ -38,7 +38,7 @@ over_white_straight (guint c, guint a)
 static inline guint
 over_white_premul (guint c, guint a)
 {
-    /* gdk_texture_download emits premultiplied colour, already scaled by
+    /* The downloader requests premultiplied colour, already scaled by
      * alpha, so compositing is one addition and needs no divide. */
     return MIN (255u, c + (255u - a));
 }
@@ -210,9 +210,9 @@ qrcode_parse_texture (GdkTexture  *texture,
         return NULL;
     }
     guchar *rgba = g_malloc (rgba_size);
-    /* gdk_texture_download() always emits premultiplied BGRA in the host byte
-     * order (GDK_MEMORY_DEFAULT). */
-    gdk_texture_download (texture, rgba, stride);
+    g_autoptr (GdkTextureDownloader) downloader = gdk_texture_downloader_new (texture);
+    gdk_texture_downloader_set_format (downloader, GDK_MEMORY_R8G8B8A8_PREMULTIPLIED);
+    gdk_texture_downloader_download_into (downloader, rgba, stride);
 
     guchar *gray = g_malloc (gray_size);
     for (int y = 0; y < h; y++)
@@ -220,11 +220,10 @@ qrcode_parse_texture (GdkTexture  *texture,
         for (int x = 0; x < w; x++)
         {
             const guchar *px = &rgba[y * stride + x * 4];
-            /* Channel order is B,G,R,A (cairo / GdkMemoryFormat default). */
             const guint a = px[3];
-            gray[y * w + x] = luminance (over_white_premul (px[2], a),
+            gray[y * w + x] = luminance (over_white_premul (px[0], a),
                                          over_white_premul (px[1], a),
-                                         over_white_premul (px[0], a));
+                                         over_white_premul (px[2], a));
         }
     }
     g_free (rgba);

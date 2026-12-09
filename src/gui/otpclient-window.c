@@ -4014,13 +4014,12 @@ add_token_from_otpauth_uri (OTPClientWindow *self,
 
     g_autoptr (OtpImportDiagnostics) diagnostics = otp_import_diagnostics_new ();
     GSList *otps = NULL;
-    guint invalid = 0;
     guint batch_size = 1;
     guint batch_index = 0;
     GError *decode_error = NULL;
     if (g_str_has_prefix (otpauth_uri, "otpauth-migration://"))
-        otps = google_migration_decode_full (otpauth_uri, &invalid, &batch_size,
-                                        &batch_index, diagnostics, &decode_error);
+        otps = google_migration_decode_full (otpauth_uri, &batch_size, &batch_index,
+                                             diagnostics, &decode_error);
     else
         set_otps_from_uris_full (otpauth_uri, &otps, diagnostics);
     sensitive_g_free (otpauth_uri);

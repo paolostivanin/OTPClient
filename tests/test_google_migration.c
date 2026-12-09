@@ -56,6 +56,19 @@ test_valid_payload (void)
     g_assert_cmpstr (otp->issuer, ==, "Example");
     g_assert_cmpstr (otp->secret, ==, "JBSWY3DP");
     free_otps_gslist (otps);
+
+    MigrationPayload__OtpParameters unnamed = MIGRATION_PAYLOAD__OTP_PARAMETERS__INIT;
+    MigrationPayload__OtpParameters *mixed[] = { &parameter, &unnamed };
+    payload.otp_parameters = mixed;
+    payload.n_otp_parameters = G_N_ELEMENTS (mixed);
+    g_autofree gchar *mixed_uri = pack_uri (&payload);
+    g_autoptr (OtpImportDiagnostics) diagnostics = otp_import_diagnostics_new ();
+    otps = google_migration_decode_full (mixed_uri, &batch_size, &batch_index, diagnostics, &err);
+    g_assert_no_error (err);
+    g_assert_cmpuint (g_slist_length (otps), ==, 1);
+    g_assert_cmpuint (diagnostics->skipped_invalid, ==, 1);
+    g_assert_cmpuint (diagnostics->issues->len, ==, 1);
+    free_otps_gslist (otps);
 }
 
 static void
