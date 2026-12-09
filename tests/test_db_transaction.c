@@ -10,6 +10,8 @@
 #include "db-common.h"
 #include "gquarks.h"
 
+static void assert_no_temp_files (const gchar *dir);
+
 static json_t *
 valid_totp (const gchar *label)
 {
@@ -321,16 +323,52 @@ test_update_failure_restores_direct_delete_once (void)
     cleanup_db_data (db_data, dir, path);
 }
 
+static GBytes *
+read_file_bytes (const gchar *path)
+{
+    gchar *contents = NULL;
+    gsize len = 0;
+    GError *err = NULL;
+    g_assert_true (g_file_get_contents (path, &contents, &len, &err));
+    g_assert_no_error (err);
+    return g_bytes_new_take (contents, len);
+}
+
+/* The file at `path` holds the same bytes as `before` and still opens with
+ * `password` to the same tokens as `expected`. */
+static void
+assert_live_file_untouched (const gchar *path,
+                            GBytes      *before,
+                            const gchar *password,
+                            json_t      *expected)
+{
+    g_autoptr (GBytes) after = read_file_bytes (path);
+    g_assert_true (g_bytes_equal (before, after));
+
+    GError *err = NULL;
+    DatabaseData *reader = database_data_new (path, DEFAULT_MEMLOCK_VALUE);
+    reader->key = secure_strdup (password);
+    load_db (reader, &err);
+    g_assert_no_error (err);
+    g_assert_true (json_equal (reader->in_memory_json_data, expected));
+    database_data_free (reader);
+}
+
+/* Both credential changes run against a database that exists on disk, so the
+ * failure happens on the credentials write path and not on a first create. */
 static void
 test_password_change_failure_restores_key (void)
 {
     gchar *dir = NULL;
     gchar *path = NULL;
     DatabaseData *db_data = make_db_data (&dir, &path);
+    GError *err = NULL;
+    update_db (db_data, &err);
+    g_assert_no_error (err);
     json_t *before = json_deep_copy (db_data->in_memory_json_data);
+    g_autoptr (GBytes) live_before = read_file_bytes (path);
 
     db_test_set_fail_encrypt (TRUE);
-    GError *err = NULL;
     g_assert_false (db_change_password (db_data, "new-password", &err));
     g_assert_error (err, generic_error_gquark (), GENERIC_ERRCODE);
     g_clear_error (&err);
@@ -338,9 +376,23 @@ test_password_change_failure_restores_key (void)
 
     g_assert_cmpstr (db_data->key, ==, "old-password");
     g_assert_true (json_equal (db_data->in_memory_json_data, before));
+    assert_live_file_untouched (path, live_before, "old-password", before);
+    assert_no_temp_files (dir);
+
+    /* The handle still saves with the old password. */
+    update_db (db_data, &err);
+    g_assert_no_error (err);
 
     json_decref (before);
     cleanup_db_data (db_data, dir, path);
+}
+
+static void
+assert_default_kdf_params (DatabaseData *db_data)
+{
+    g_assert_cmpint (db_data->argon2id_iter, ==, ARGON2ID_MIN_ITER);
+    g_assert_cmpint (db_data->argon2id_memcost, ==, ARGON2ID_MIN_MC);
+    g_assert_cmpint (db_data->argon2id_parallelism, ==, ARGON2ID_MIN_PARAL);
 }
 
 static void
@@ -349,22 +401,146 @@ test_kdf_failure_restores_params (void)
     gchar *dir = NULL;
     gchar *path = NULL;
     DatabaseData *db_data = make_db_data (&dir, &path);
+    GError *err = NULL;
+    update_db (db_data, &err);
+    g_assert_no_error (err);
     json_t *before = json_deep_copy (db_data->in_memory_json_data);
+    g_autoptr (GBytes) live_before = read_file_bytes (path);
 
     db_test_set_fail_encrypt (TRUE);
-    GError *err = NULL;
     g_assert_false (db_update_kdf_params (db_data, 2, ARGON2ID_MIN_MC * 2, 1, &err));
     g_assert_error (err, generic_error_gquark (), GENERIC_ERRCODE);
     g_clear_error (&err);
     db_test_set_fail_encrypt (FALSE);
 
-    g_assert_cmpint (db_data->argon2id_iter, ==, ARGON2ID_MIN_ITER);
-    g_assert_cmpint (db_data->argon2id_memcost, ==, ARGON2ID_MIN_MC);
-    g_assert_cmpint (db_data->argon2id_parallelism, ==, ARGON2ID_MIN_PARAL);
+    assert_default_kdf_params (db_data);
     g_assert_true (json_equal (db_data->in_memory_json_data, before));
+    assert_live_file_untouched (path, live_before, "old-password", before);
+    assert_no_temp_files (dir);
 
     json_decref (before);
     cleanup_db_data (db_data, dir, path);
+}
+
+/* A KDF change is refused, like a password change, when the managed backup
+ * cannot be rewritten with the new parameters. */
+static void
+test_kdf_change_backup_failure (void)
+{
+    gchar *dir = NULL;
+    gchar *path = NULL;
+    DatabaseData *db_data = make_db_data (&dir, &path);
+    GError *err = NULL;
+    update_db (db_data, &err);
+    g_assert_no_error (err);
+    json_t *before = json_deep_copy (db_data->in_memory_json_data);
+    g_autoptr (GBytes) live_before = read_file_bytes (path);
+
+    g_autofree gchar *backup = g_strconcat (path, ".bak", NULL);
+    g_unlink (backup);
+    g_assert_cmpint (g_mkdir (backup, 0700), ==, 0);
+    g_assert_false (db_update_kdf_params (db_data, 2, ARGON2ID_MIN_MC * 2, 1, &err));
+    g_assert_error (err, generic_error_gquark (), GENERIC_ERRCODE);
+    g_assert_nonnull (strstr (err->message, "not changed"));
+    g_clear_error (&err);
+    g_assert_cmpint (g_rmdir (backup), ==, 0);
+
+    assert_default_kdf_params (db_data);
+    assert_live_file_untouched (path, live_before, "old-password", before);
+    assert_no_temp_files (dir);
+
+    json_decref (before);
+    cleanup_db_data (db_data, dir, path);
+}
+
+/* The live rename is the last step of a credentials change, after the managed
+ * backup already holds the new credentials. If it fails, the live file and the
+ * in-memory key must both stay on the old credentials, and the error must say
+ * that the backup does not. */
+static void
+test_credential_live_rename_failure (void)
+{
+    gchar *dir = NULL;
+    gchar *path = NULL;
+    DatabaseData *db_data = make_db_data (&dir, &path);
+    GError *err = NULL;
+    update_db (db_data, &err);
+    g_assert_no_error (err);
+    json_t *before = json_deep_copy (db_data->in_memory_json_data);
+    g_autoptr (GBytes) live_before = read_file_bytes (path);
+    g_autofree gchar *backup = g_strconcat (path, ".bak", NULL);
+
+    db_test_set_fail_live_rename (TRUE);
+    g_assert_false (db_change_password (db_data, "changed", &err));
+    g_assert_error (err, generic_error_gquark (), GENERIC_ERRCODE);
+    g_assert_nonnull (strstr (err->message, "Could not publish the live file"));
+    g_assert_nonnull (strstr (err->message, ".bak file uses the requested new credentials"));
+    g_clear_error (&err);
+
+    g_assert_false (db_update_kdf_params (db_data, 2, ARGON2ID_MIN_MC * 2, 1, &err));
+    g_assert_error (err, generic_error_gquark (), GENERIC_ERRCODE);
+    g_assert_nonnull (strstr (err->message, "Could not publish the live file"));
+    g_clear_error (&err);
+
+    /* An ordinary save reports its own message and leaves the file alone. */
+    g_assert_false (db_transaction (db_data, append_token_mutation, NULL, &err));
+    g_assert_error (err, generic_error_gquark (), GENERIC_ERRCODE);
+    g_assert_nonnull (strstr (err->message, "Failed to replace database file"));
+    g_clear_error (&err);
+    db_test_set_fail_live_rename (FALSE);
+
+    g_assert_cmpstr (db_data->key, ==, "old-password");
+    assert_default_kdf_params (db_data);
+    g_assert_true (json_equal (db_data->in_memory_json_data, before));
+    assert_live_file_untouched (path, live_before, "old-password", before);
+    assert_no_temp_files (dir);
+
+    /* The handle recovers: the next save goes through on the old password. */
+    g_assert_true (db_transaction (db_data, append_token_mutation, NULL, &err));
+    g_assert_no_error (err);
+    DatabaseData *reader = database_data_new (path, DEFAULT_MEMLOCK_VALUE);
+    reader->key = secure_strdup ("old-password");
+    load_db (reader, &err);
+    g_assert_no_error (err);
+    g_assert_cmpuint (json_array_size (reader->in_memory_json_data), ==, 2);
+    database_data_free (reader);
+
+    json_decref (before);
+    cleanup_db_data (db_data, dir, path);
+}
+
+/* The fallback lock file must not depend on how the database directory is
+ * spelled: the CLI resolves directory symlinks, the GUI keeps the configured
+ * path, and both must end up waiting on the same lock. */
+static void
+test_fallback_lock_path_follows_dir_symlinks (void)
+{
+    GError *err = NULL;
+    g_autofree gchar *dir = g_dir_make_tmp ("otpclient-lock-path-XXXXXX", &err);
+    g_assert_no_error (err);
+    g_autofree gchar *real_dir = g_build_filename (dir, "real", NULL);
+    g_autofree gchar *link_dir = g_build_filename (dir, "link", NULL);
+    g_assert_cmpint (g_mkdir (real_dir, 0700), ==, 0);
+    g_assert_cmpint (symlink (real_dir, link_dir), ==, 0);
+
+    g_autofree gchar *via_real = g_build_filename (real_dir, "test.enc", NULL);
+    g_autofree gchar *via_link = g_build_filename (link_dir, "test.enc", NULL);
+    g_autofree gchar *via_dots = g_build_filename (real_dir, "..", "link", "test.enc", NULL);
+    g_autofree gchar *lock_real = db_test_fallback_lock_path (via_real);
+    g_autofree gchar *lock_link = db_test_fallback_lock_path (via_link);
+    g_autofree gchar *lock_dots = db_test_fallback_lock_path (via_dots);
+    g_assert_nonnull (lock_real);
+    g_assert_cmpstr (lock_real, ==, lock_link);
+    g_assert_cmpstr (lock_real, ==, lock_dots);
+
+    /* A different database in the same directory gets its own lock. */
+    g_autofree gchar *other = g_build_filename (link_dir, "other.enc", NULL);
+    g_autofree gchar *lock_other = db_test_fallback_lock_path (other);
+    g_assert_cmpstr (lock_real, !=, lock_other);
+
+    g_unlink (link_dir);
+    g_rmdir (real_dir);
+    g_rmdir (dir);
 }
 
 static void
@@ -669,7 +845,8 @@ make_new_db_data (gchar **dir_out,
     return db_data;
 }
 
-/* No temporary file may survive a create, whether it won or lost. */
+/* No temporary file may survive a write, whether it won or lost: neither the
+ * live file's staging copy nor the managed backup's. */
 static void
 assert_no_temp_files (const gchar *dir)
 {
@@ -678,6 +855,7 @@ assert_no_temp_files (const gchar *dir)
     const gchar *name;
     while ((name = g_dir_read_name (d)) != NULL) {
         g_assert_false (g_str_has_prefix (name, ".test.enc.tmp."));
+        g_assert_false (g_str_has_prefix (name, ".test.enc.bak.tmp."));
         g_assert_false (g_str_has_prefix (name, ".otpclient-export-"));
     }
     g_dir_close (d);
@@ -1076,6 +1254,9 @@ main (int argc, char **argv)
     g_test_add_func ("/db-transaction/direct-delete-rollback", test_update_failure_restores_direct_delete_once);
     g_test_add_func ("/db-transaction/password-change-failure", test_password_change_failure_restores_key);
     g_test_add_func ("/db-transaction/kdf-failure", test_kdf_failure_restores_params);
+    g_test_add_func ("/db-transaction/kdf-backup-failure", test_kdf_change_backup_failure);
+    g_test_add_func ("/db-transaction/credential-live-rename-failure", test_credential_live_rename_failure);
+    g_test_add_func ("/db-transaction/fallback-lock-path-symlinked-dir", test_fallback_lock_path_follows_dir_symlinks);
     g_test_add_func ("/db-transaction/stale-snapshot", test_stale_snapshot_rejected);
     g_test_add_func ("/db-transaction/backup-copy-preservation", test_backup_copy_preserves_files);
     g_test_add_func ("/db-transaction/moved-during-backup", test_database_moved_while_copying_backup);

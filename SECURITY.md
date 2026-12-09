@@ -71,6 +71,10 @@ IV, salt, and Argon2id parameters. The header is authenticated along with the
 ciphertext. Legacy v1 and v2 databases can be read and are upgraded to v3 on the
 next save. Changing the password or Argon2id parameters also replaces the
 managed `.bak` with a copy of the current vault protected by the new settings.
+If that backup cannot be written (a full disk, or a `.bak` that is not a regular
+file), the change is refused and both files keep the old settings. This is
+deliberate: a backup still openable with a retired password would undo the
+change. Ordinary saves only warn when the backup cannot be refreshed.
 If the backup is published and the live file cannot be replaced, OTPClient
 reports which credentials apply to each file.
 

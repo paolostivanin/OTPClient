@@ -260,6 +260,11 @@ void    db_test_set_before_publish    (DbTestBeforePublishFunc func,
 /* Fail decrypt after the specified number of successful reads; -1 disables. */
 void    db_test_fail_decrypt_after    (gint n_successes);
 void    db_test_set_fail_snapshot    (gboolean fail);
+/* Fail the rename that publishes the live file of an existing database, after
+ * the managed backup has been dealt with. */
+void    db_test_set_fail_live_rename (gboolean fail);
+/* The lock file used when the database's own filesystem cannot lock. */
+gchar  *db_test_fallback_lock_path   (const gchar *db_path);
 #endif
 
 G_END_DECLS

@@ -5,6 +5,7 @@
 #include <gcrypt.h>
 #include <jansson.h>
 #include <glib/gstdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -46,6 +47,7 @@ static gboolean test_fail_quarantine_append = FALSE;
 static gboolean test_fail_committed_digest = FALSE;
 static gint     test_decrypts_before_failure = -1;
 static gboolean test_fail_snapshot = FALSE;
+static gboolean test_fail_live_rename = FALSE;
 static DbTestLockMode test_lock_mode = DB_TEST_LOCK_SUPPORTED;
 static DbTestPublishMode test_publish_mode = DB_TEST_PUBLISH_NATIVE;
 static DbTestBeforePublishFunc test_before_publish = NULL;
@@ -85,6 +87,12 @@ void
 db_test_set_fail_snapshot (gboolean fail)
 {
     test_fail_snapshot = fail;
+}
+
+void
+db_test_set_fail_live_rename (gboolean fail)
+{
+    test_fail_live_rename = fail;
 }
 
 void
@@ -375,7 +383,16 @@ atomic_write_database (const gchar  *path,
             g_unlink (tmpl);
             return FALSE;
         }
-        if (g_rename (tmpl, path) != 0) {
+        int rename_rc;
+#ifdef OTPCLIENT_TESTING
+        /* `expected` is NULL only for the nested managed-backup write. */
+        if (test_fail_live_rename && expected != NULL) {
+            errno = EIO;
+            rename_rc = -1;
+        } else
+#endif
+        rename_rc = g_rename (tmpl, path);
+        if (rename_rc != 0) {
             int saved_errno = errno;
             if (mode == DB_WRITE_CREDENTIALS)
                 g_set_error (err, generic_error_gquark (), GENERIC_ERRCODE,
@@ -489,8 +506,10 @@ db_open_lock_file (const gchar *path,
 /* A lock file for `db_path` that does not live next to the database, for use
  * when the filesystem the database is on cannot lock. Keyed on the database
  * path so two processes opening the same database agree on it, canonicalised
- * first so that two spellings of one path do not disagree. NULL if the
- * directory cannot be created. */
+ * first so that two spellings of one path do not disagree. The directory
+ * part goes through realpath(), so a database reached through a symlinked
+ * directory (the CLI resolves it, the GUI keeps the configured spelling)
+ * still maps to one lock. NULL if the directory cannot be created. */
 static gchar *
 db_fallback_lock_path (const gchar *db_path)
 {
@@ -500,12 +519,29 @@ db_fallback_lock_path (const gchar *db_path)
         return NULL;
     }
 
-    g_autofree gchar *canonical = g_canonicalize_filename (db_path, NULL);
+    g_autofree gchar *canonical = NULL;
+    g_autofree gchar *parent = g_path_get_dirname (db_path);
+    gchar *real_parent = realpath (parent, NULL);
+    if (real_parent != NULL) {
+        g_autofree gchar *base = g_path_get_basename (db_path);
+        canonical = g_build_filename (real_parent, base, NULL);
+        free (real_parent);
+    } else {
+        canonical = g_canonicalize_filename (db_path, NULL);
+    }
     g_autofree gchar *digest = g_compute_checksum_for_string (G_CHECKSUM_SHA256, canonical, -1);
     g_autofree gchar *name = g_strconcat (digest, ".lock", NULL);
 
     return g_build_filename (dir, name, NULL);
 }
+
+#ifdef OTPCLIENT_TESTING
+gchar *
+db_test_fallback_lock_path (const gchar *db_path)
+{
+    return db_fallback_lock_path (db_path);
+}
+#endif
 
 
 /* Open `path` and take the write lock, waiting out a competing writer for up to

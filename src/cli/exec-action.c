@@ -154,7 +154,9 @@ gboolean exec_action (CmdlineOpts  *cmdline_opts,
     if (selected_path == NULL)
         return FALSE;
     /* Resolve directory links before "..", as filesystem lookup does, while
-     * leaving the final component for the database reader's no-follow check. */
+     * leaving the final component for the database reader's no-follow check.
+     * The keyring stays keyed on selected_path, the path as configured, which
+     * is what the GUI and the search provider store the password under. */
     g_autofree gchar *parent = g_path_get_dirname (selected_path);
     gchar *canonical_parent = realpath (parent, NULL);
     if (canonical_parent == NULL) {
@@ -242,7 +244,7 @@ gboolean exec_action (CmdlineOpts  *cmdline_opts,
     }
     if (use_secret_service && db_exists) {
         GError *ss_err = NULL;
-        gchar *stored = otpclient_secret_lookup_with_legacy_fallback (db_data->db_path,
+        gchar *stored = otpclient_secret_lookup_with_legacy_fallback (selected_path,
                                                                       &recovered_from_legacy_keyring,
                                                                       &ss_err);
         if (ss_err != NULL) {
@@ -310,7 +312,7 @@ gboolean exec_action (CmdlineOpts  *cmdline_opts,
         GError *store_err = NULL;
         if (secret_password_store_sync (OTPCLIENT_SCHEMA, SECRET_COLLECTION_DEFAULT,
                                         "OTPClient database password", db_data->key, NULL, &store_err,
-                                        "string", db_data->db_path, NULL)) {
+                                        "string", selected_path, NULL)) {
             if (recovered_from_legacy_keyring)
                 otpclient_secret_clear_legacy_sync ();
         } else {
