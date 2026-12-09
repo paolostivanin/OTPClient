@@ -58,6 +58,7 @@ static GHashTable *file_monitors = NULL;
 typedef struct {
     DbKdfCacheKey key;
     guint8 salt[KDF_SALT_SIZE];
+    gint32 kdf_params[3];
 } KdfCacheEntry;
 
 static GHashTable *g_kdf_cache = NULL;
@@ -250,6 +251,7 @@ kdf_cache_apply_to_db_data (DatabaseData *db_data,
         return;
     *db_data->cached_key = cache->key;
     memcpy (db_data->cached_salt, cache->salt, KDF_SALT_SIZE);
+    memcpy (db_data->cached_kdf_params, cache->kdf_params, sizeof cache->kdf_params);
     db_data->has_cached_key = TRUE;
 }
 
@@ -273,6 +275,7 @@ kdf_cache_capture_from_db_data (const DatabaseData *db_data,
         return;
     entry->key = *db_data->cached_key;
     memcpy (entry->salt, db_data->cached_salt, KDF_SALT_SIZE);
+    memcpy (entry->kdf_params, db_data->cached_kdf_params, sizeof entry->kdf_params);
     g_hash_table_replace (g_kdf_cache, g_strdup (db_path), entry);
 }
 

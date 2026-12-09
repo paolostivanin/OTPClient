@@ -87,9 +87,12 @@ typedef struct db_data_t {
     gint32 argon2id_memcost;
     gint32 argon2id_parallelism;
 
-    /* The derived key and password comparison digest share a locked allocation. */
+    /* The derived key and password comparison digest share a locked allocation.
+     * A cached key is only reused for the same salt, password and Argon2id
+     * parameters (iterations, memory cost, parallelism) it was derived with. */
     DbKdfCacheKey *cached_key;
     guint8 cached_salt[KDF_SALT_SIZE];
+    gint32 cached_kdf_params[3];
     gboolean has_cached_key;
 
     gsize loaded_file_size;

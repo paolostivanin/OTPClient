@@ -509,6 +509,56 @@ test_credential_live_rename_failure (void)
     cleanup_db_data (db_data, dir, path);
 }
 
+/* A cached key belongs to the Argon2id parameters it was derived with. If the
+ * handle's parameters change without the cache being dropped (a reload of a
+ * legacy file does that), the next save must derive afresh: writing a header
+ * with the new parameters over a key derived with the old ones produces a
+ * file nobody can open. */
+static void
+test_kdf_cache_tracks_parameters (void)
+{
+    gchar *dir = NULL;
+    gchar *path = NULL;
+    DatabaseData *db_data = make_db_data (&dir, &path);
+    GError *err = NULL;
+    update_db (db_data, &err);
+    g_assert_no_error (err);
+    g_assert_true (db_data->has_cached_key);
+    g_assert_cmpint (db_data->cached_kdf_params[0], ==, ARGON2ID_MIN_ITER);
+
+    db_data->argon2id_iter = ARGON2ID_MIN_ITER + 1;
+    g_assert_true (db_transaction (db_data, append_token_mutation, NULL, &err));
+    g_assert_no_error (err);
+    g_assert_cmpint (db_data->cached_kdf_params[0], ==, ARGON2ID_MIN_ITER + 1);
+
+    DatabaseData *reader = database_data_new (path, DEFAULT_MEMLOCK_VALUE);
+    reader->key = secure_strdup ("old-password");
+    load_db (reader, &err);
+    g_assert_no_error (err);
+    g_assert_cmpint (reader->argon2id_iter, ==, ARGON2ID_MIN_ITER + 1);
+    g_assert_cmpuint (json_array_size (reader->in_memory_json_data), ==, 2);
+
+    /* A reader seeded with a key for other parameters (the search provider
+     * keeps one per database) derives afresh instead of failing to decrypt. */
+    DatabaseData *seeded = database_data_new (path, DEFAULT_MEMLOCK_VALUE);
+    seeded->key = secure_strdup ("old-password");
+    seeded->cached_key = gcry_calloc_secure (1, sizeof *seeded->cached_key);
+    *seeded->cached_key = *reader->cached_key;
+    memset (seeded->cached_key->derived_key, 0xA5, sizeof seeded->cached_key->derived_key);
+    memcpy (seeded->cached_salt, reader->cached_salt, sizeof seeded->cached_salt);
+    seeded->cached_kdf_params[0] = ARGON2ID_MIN_ITER;
+    seeded->cached_kdf_params[1] = ARGON2ID_MIN_MC;
+    seeded->cached_kdf_params[2] = ARGON2ID_MIN_PARAL;
+    seeded->has_cached_key = TRUE;
+    load_db (seeded, &err);
+    g_assert_no_error (err);
+    g_assert_cmpuint (json_array_size (seeded->in_memory_json_data), ==, 2);
+
+    database_data_free (seeded);
+    database_data_free (reader);
+    cleanup_db_data (db_data, dir, path);
+}
+
 /* The fallback lock file must not depend on how the database directory is
  * spelled: the CLI resolves directory symlinks, the GUI keeps the configured
  * path, and both must end up waiting on the same lock. */
@@ -1076,6 +1126,76 @@ test_snapshot_failure_restores_without_allocation (void)
     cleanup_db_data (db, dir, path);
 }
 
+/* Secure memory too tight for a second copy of the tree must not stop the
+ * database from opening: it opens without a snapshot, keeps saving, and gets
+ * its snapshot back once there is room. */
+static void
+test_open_without_snapshot (void)
+{
+    gchar *dir, *path;
+    GError *err = NULL;
+    DatabaseData *db = make_db_data (&dir, &path);
+    update_db (db, &err);
+    g_assert_no_error (err);
+
+    DatabaseData *reader = database_data_new (path, DEFAULT_MEMLOCK_VALUE);
+    reader->key = secure_strdup ("old-password");
+    db_test_set_fail_snapshot (TRUE);
+    g_test_expect_message (NULL, G_LOG_LEVEL_WARNING, "*without a rollback snapshot*");
+    load_db (reader, &err);
+    g_test_assert_expected_messages ();
+    g_assert_no_error (err);
+    g_assert_null (reader->committed_json_data);
+    g_assert_cmpuint (json_array_size (reader->in_memory_json_data), ==, 1);
+
+    /* Still no room: the save goes through without a snapshot. */
+    g_assert_true (db_transaction (reader, append_token_mutation, NULL, &err));
+    g_assert_no_error (err);
+    g_assert_null (reader->committed_json_data);
+    db_test_set_fail_snapshot (FALSE);
+
+    /* Room again: the next save takes its snapshot. */
+    g_assert_true (db_transaction (reader, append_token_mutation, NULL, &err));
+    g_assert_no_error (err);
+    g_assert_nonnull (reader->committed_json_data);
+    g_assert_cmpuint (json_array_size (reader->in_memory_json_data), ==, 3);
+    database_data_free (reader);
+
+    /* A handle that has a snapshot still refuses to save without one. */
+    load_db (db, &err);
+    g_assert_no_error (err);
+    db_test_set_fail_snapshot (TRUE);
+    g_assert_false (db_transaction (db, append_token_mutation, NULL, &err));
+    db_test_set_fail_snapshot (FALSE);
+    g_assert_error (err, G_IO_ERROR, G_IO_ERROR_NO_SPACE);
+    g_clear_error (&err);
+    g_assert_cmpuint (json_array_size (db->in_memory_json_data), ==, 3);
+    cleanup_db_data (db, dir, path);
+}
+
+/* finish_staged_file accepts a NULL error and still publishes. */
+static void
+test_finish_staged_file_null_error (void)
+{
+    GError *err = NULL;
+    g_autofree gchar *dir = g_dir_make_tmp ("otpclient-staged-XXXXXX", &err);
+    g_assert_no_error (err);
+    g_autofree gchar *destination = g_build_filename (dir, "export.txt", NULL);
+    g_autofree gchar *temp_path = NULL;
+    int fd = open_staged_file (destination, &temp_path, &err);
+    g_assert_no_error (err);
+    g_assert_cmpint (fd, >=, 0);
+    g_assert_cmpint (write (fd, "data", 4), ==, 4);
+    finish_staged_file (fd, temp_path, destination, NULL);
+    g_assert_false (g_file_test (temp_path, G_FILE_TEST_EXISTS));
+    gchar *contents = NULL;
+    g_assert_true (g_file_get_contents (destination, &contents, NULL, NULL));
+    g_assert_cmpstr (contents, ==, "data");
+    g_free (contents);
+    g_unlink (destination);
+    g_rmdir (dir);
+}
+
 static void
 move_live_during_backup (const gchar *publishing, gpointer data)
 {
@@ -1257,6 +1377,9 @@ main (int argc, char **argv)
     g_test_add_func ("/db-transaction/kdf-backup-failure", test_kdf_change_backup_failure);
     g_test_add_func ("/db-transaction/credential-live-rename-failure", test_credential_live_rename_failure);
     g_test_add_func ("/db-transaction/fallback-lock-path-symlinked-dir", test_fallback_lock_path_follows_dir_symlinks);
+    g_test_add_func ("/db-transaction/kdf-cache-tracks-parameters", test_kdf_cache_tracks_parameters);
+    g_test_add_func ("/db-transaction/open-without-snapshot", test_open_without_snapshot);
+    g_test_add_func ("/db-transaction/finish-staged-null-error", test_finish_staged_file_null_error);
     g_test_add_func ("/db-transaction/stale-snapshot", test_stale_snapshot_rejected);
     g_test_add_func ("/db-transaction/backup-copy-preservation", test_backup_copy_preserves_files);
     g_test_add_func ("/db-transaction/moved-during-backup", test_database_moved_while_copying_backup);

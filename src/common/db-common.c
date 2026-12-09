@@ -183,7 +183,44 @@ db_invalidate_kdf_cache (DatabaseData *db_data)
         return;
     g_clear_pointer (&db_data->cached_key, gcry_free);
     explicit_bzero (db_data->cached_salt, KDF_SALT_SIZE);
+    memset (db_data->cached_kdf_params, 0, sizeof db_data->cached_kdf_params);
     db_data->has_cached_key = FALSE;
+}
+
+/* TRUE when the cached key was derived from `salt` with the Argon2id
+ * parameters currently set on db_data. The password is checked separately. */
+static gboolean
+db_kdf_cache_matches (DatabaseData *db_data,
+                      const guint8 *salt)
+{
+    return db_data->has_cached_key &&
+           db_data->cached_key != NULL &&
+           memcmp (db_data->cached_salt, salt, KDF_SALT_SIZE) == 0 &&
+           db_data->cached_kdf_params[0] == db_data->argon2id_iter &&
+           db_data->cached_kdf_params[1] == db_data->argon2id_memcost &&
+           db_data->cached_kdf_params[2] == db_data->argon2id_parallelism;
+}
+
+/* Remember `derived_key`, which was just derived from `salt`, the current
+ * password and the current Argon2id parameters. Caching is best effort: with
+ * no secure memory left the next operation simply derives again. */
+static void
+db_kdf_cache_store (DatabaseData *db_data,
+                    const guchar *derived_key,
+                    const guint8 *salt)
+{
+    if (db_data->cached_key == NULL)
+        db_data->cached_key = gcry_malloc_secure (sizeof *db_data->cached_key);
+    if (db_data->cached_key == NULL)
+        return;
+    memcpy (db_data->cached_key->derived_key, derived_key, ARGON2ID_KEYLEN);
+    memcpy (db_data->cached_salt, salt, KDF_SALT_SIZE);
+    db_data->cached_kdf_params[0] = db_data->argon2id_iter;
+    db_data->cached_kdf_params[1] = db_data->argon2id_memcost;
+    db_data->cached_kdf_params[2] = db_data->argon2id_parallelism;
+    gcry_md_hash_buffer (GCRY_MD_SHA256, db_data->cached_key->pwd_hash,
+                         db_data->key, strlen (db_data->key));
+    db_data->has_cached_key = TRUE;
 }
 
 void
@@ -837,6 +874,7 @@ load_db (DatabaseData *db_data, GError **err)
         .has_cached_key = db_data->has_cached_key
     };
     memcpy (staged.cached_salt, db_data->cached_salt, sizeof staged.cached_salt);
+    memcpy (staged.cached_kdf_params, db_data->cached_kdf_params, sizeof staged.cached_kdf_params);
     db_data->has_cached_key = FALSE;
 
     gsize len = 0;
@@ -873,10 +911,17 @@ load_db (DatabaseData *db_data, GError **err)
     if (!otp_validate_database_root (staged.in_memory_json_data, err))
         goto done;
 
-    /* Opening a legacy database is read-only. An actual commit writes v3. */
-    staged.committed_json_data = stage_snapshot (staged.in_memory_json_data, err);
-    if (staged.committed_json_data == NULL)
-        goto done;
+    /* Opening a legacy database is read-only. An actual commit writes v3.
+     * The snapshot doubles the tree in secure memory. A vault too large for
+     * that still opens, as it did before 5.4, only without rollback of a
+     * failed save: refusing to open would lock the user out of every token. */
+    GError *snapshot_err = NULL;
+    staged.committed_json_data = stage_snapshot (staged.in_memory_json_data, &snapshot_err);
+    if (staged.committed_json_data == NULL) {
+        g_warning ("Opening '%s' without a rollback snapshot: %s",
+                   staged.db_path, snapshot_err->message);
+        g_clear_error (&snapshot_err);
+    }
 
     json_decref (db_data->in_memory_json_data);
     json_decref (db_data->committed_json_data);
@@ -890,6 +935,7 @@ load_db (DatabaseData *db_data, GError **err)
     db_data->argon2id_parallelism = staged.argon2id_parallelism;
     db_data->cached_key = g_steal_pointer (&staged.cached_key);
     memcpy (db_data->cached_salt, staged.cached_salt, sizeof staged.cached_salt);
+    memcpy (db_data->cached_kdf_params, staged.cached_kdf_params, sizeof staged.cached_kdf_params);
     db_data->has_cached_key = staged.has_cached_key;
     memcpy (db_data->loaded_file_digest, staged.loaded_file_digest, sizeof staged.loaded_file_digest);
     db_data->loaded_file_size = staged.loaded_file_size;
@@ -941,8 +987,12 @@ commit_candidate (DatabaseData *db_data, json_t *candidate, DbWriteMode mode,
         ok = TRUE;
         goto done;
     }
-    json_t *snapshot = stage_snapshot (candidate, err);
-    if (snapshot == NULL)
+    /* A database opened without a snapshot (load_db could not afford one)
+     * keeps saving without one, as before 5.4. Everywhere else a snapshot is
+     * required, so a failed save can always be rolled back. */
+    gboolean snapshotless = db_data->has_loaded_file_digest && db_data->committed_json_data == NULL;
+    json_t *snapshot = stage_snapshot (candidate, snapshotless ? NULL : err);
+    if (snapshot == NULL && !snapshotless)
         goto done;
 
     ok = encrypt_db (db_data, candidate, mode, err);
@@ -1620,17 +1670,14 @@ get_db_derived_key (DatabaseData  *db_data,
             return NULL;
         }
     } else {
-        // Cache hit: same salt AND same password as the last successful
-        // derive => same derived key (KDF params haven't changed, since the
-        // cache is invalidated on password change). The password-hash check
-        // is what stops a cached key from a prior successful unlock being
-        // returned to a later attempt with a different password - without it
-        // the salt-only lookup would accept any password against a cache
-        // entry from the same file.
-        if (!use_legacy_length
-            && db_data->has_cached_key
-            && db_data->cached_key != NULL
-            && memcmp (db_data->cached_salt, salt, KDF_SALT_SIZE) == 0) {
+        // Cache hit: same salt, same Argon2id parameters AND same password as
+        // the derive that filled the cache => same derived key. The parameters
+        // matter because a reload (a legacy file, say) can change them without
+        // touching the salt. The password-hash check is what stops a cached key
+        // from a prior successful unlock being returned to a later attempt with
+        // a different password: without it the lookup would accept any
+        // password against a cache entry from the same file.
+        if (!use_legacy_length && db_kdf_cache_matches (db_data, salt)) {
             gcry_md_hd_t md = NULL;
             gboolean pwd_matches = FALSE;
             if (gcry_md_open (&md, GCRY_MD_SHA256, GCRY_MD_FLAG_SECURE) == 0) {
@@ -1762,17 +1809,8 @@ try_decrypt_v2 (DatabaseData    *db_data,
     // key to subsequent correct-password attempts, producing an unlock loop
     // that only ended at process exit (#448). The legacy-length retry is
     // one-shot for pre-fix files and must not populate the cache.
-    if (!use_legacy_length) {
-        if (db_data->cached_key == NULL)
-            db_data->cached_key = gcry_malloc_secure (sizeof *db_data->cached_key);
-        if (db_data->cached_key != NULL) {
-            memcpy (db_data->cached_key->derived_key, derived_key, ARGON2ID_KEYLEN);
-            memcpy (db_data->cached_salt, header_data->salt, KDF_SALT_SIZE);
-            gcry_md_hash_buffer (GCRY_MD_SHA256, db_data->cached_key->pwd_hash,
-                                 db_data->key, strlen (db_data->key));
-            db_data->has_cached_key = TRUE;
-        }
-    }
+    if (!use_legacy_length)
+        db_kdf_cache_store (db_data, derived_key, header_data->salt);
 
     explicit_bzero (derived_key, ARGON2ID_KEYLEN);
     gcry_free (derived_key);
@@ -1849,17 +1887,8 @@ try_decrypt_v3 (DatabaseData  *db_data,
 
     gcry_cipher_close (hd);
 
-    if (!use_legacy_length) {
-        if (db_data->cached_key == NULL)
-            db_data->cached_key = gcry_malloc_secure (sizeof *db_data->cached_key);
-        if (db_data->cached_key != NULL) {
-            memcpy (db_data->cached_key->derived_key, derived_key, ARGON2ID_KEYLEN);
-            memcpy (db_data->cached_salt, salt, KDF_SALT_SIZE);
-            gcry_md_hash_buffer (GCRY_MD_SHA256, db_data->cached_key->pwd_hash,
-                                 db_data->key, strlen (db_data->key));
-            db_data->has_cached_key = TRUE;
-        }
-    }
+    if (!use_legacy_length)
+        db_kdf_cache_store (db_data, derived_key, salt);
 
     explicit_bzero (derived_key, ARGON2ID_KEYLEN);
     gcry_free (derived_key);
@@ -2153,8 +2182,10 @@ encrypt_db (DatabaseData *db_data,
     // step is a memcpy instead of a 150 ms Argon2id derivation. The per-save
     // random IV above guarantees AES-GCM nonce uniqueness independently of
     // salt reuse. db_invalidate_kdf_cache() is called on password change to
-    // force a fresh salt + key on the next save.
-    if (db_data->has_cached_key)
+    // force a fresh salt + key on the next save. A cache built with other
+    // Argon2id parameters than the ones about to go in the header is not
+    // reused: the key would not match what the header tells readers to derive.
+    if (db_kdf_cache_matches (db_data, db_data->cached_salt))
         memcpy (salt, db_data->cached_salt, KDF_SALT_SIZE);
     else
         gcry_create_nonce (salt, KDF_SALT_SIZE);
@@ -2295,15 +2326,7 @@ encrypt_db (DatabaseData *db_data,
     // the same (password, salt) skip the 150 ms Argon2id derivation. Without
     // this, the first save after a fresh unlock paid the derive cost but
     // discarded the result, forcing the next save to redo the work.
-    if (db_data->cached_key == NULL)
-        db_data->cached_key = gcry_malloc_secure (sizeof *db_data->cached_key);
-    if (db_data->cached_key != NULL) {
-        memcpy (db_data->cached_key->derived_key, derived_key, ARGON2ID_KEYLEN);
-        memcpy (db_data->cached_salt, salt, KDF_SALT_SIZE);
-        gcry_md_hash_buffer (GCRY_MD_SHA256, db_data->cached_key->pwd_hash,
-                             db_data->key, strlen (db_data->key));
-        db_data->has_cached_key = TRUE;
-    }
+    db_kdf_cache_store (db_data, derived_key, salt);
 
     free_db_resources (hd, derived_key, enc_buffer, NULL, NULL, NULL);
 

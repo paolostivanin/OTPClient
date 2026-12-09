@@ -822,10 +822,16 @@ open_staged_file (const gchar *destination, gchar **temp_path, GError **err)
 }
 
 void
-finish_staged_file (int fd, const gchar *temp_path, const gchar *destination, GError **err)
+finish_staged_file (int fd, const gchar *temp_path, const gchar *destination, GError **error)
 {
     if (fd < 0)
         return;
+
+    /* An error already set by the caller means "discard": the staged file is
+     * removed and the destination left alone. A NULL `error` is allowed and
+     * still gets the same cleanup. */
+    GError *local = NULL;
+    GError **err = error != NULL ? error : &local;
 
     if (*err == NULL && fsync (fd) != 0)
         g_set_error (err, G_FILE_ERROR, g_file_error_from_errno (errno),
@@ -843,6 +849,7 @@ finish_staged_file (int fd, const gchar *temp_path, const gchar *destination, GE
     } else if (!fsync_parent_dir (destination)) {
         g_warning ("Could not sync the directory for '%s': %s", destination, g_strerror (errno));
     }
+    g_clear_error (&local);
 }
 
 
