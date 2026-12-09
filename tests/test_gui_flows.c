@@ -3237,18 +3237,45 @@ test_database_picker_preserves_active_database (void)
     click (button_of (top_dialog (), "Remove"));
     g_assert_null (otpclient_application_get_db_data (app));
 
+    /* Restore never opens a backup in place: it asks where to put a copy, and
+     * refuses to put it over a backup or a database already in use. */
     g_autofree gchar *backup_path = g_build_filename (second.dir, "backup.bak", NULL);
+    g_autofree gchar *other_backup = g_build_filename (second.dir, "other.bak", NULL);
+    g_autofree gchar *restored_path = g_build_filename (second.dir, "restored.enc", NULL);
     g_assert_cmpint (g_rename (second.path, backup_path), ==, 0);
+    g_autoptr (GFile) backup_file = g_file_new_for_path (backup_path);
+    g_autoptr (GBytes) backup_before = g_file_load_bytes (backup_file, NULL, NULL, NULL);
     intercept_open = TRUE;
+    intercept_file_save = TRUE;
     g_assert_true (gtk_widget_activate_action (GTK_WIDGET (win), "win.restore-tokens", NULL));
     choose_existing_file (backup_path);
     settle ();
+    complete_file_save (other_backup);
+    settle ();
+    g_assert_null (top_dialog ());
+    g_assert_false (g_file_test (other_backup, G_FILE_TEST_EXISTS));
+
+    g_assert_true (gtk_widget_activate_action (GTK_WIDGET (win), "win.restore-tokens", NULL));
+    choose_existing_file (backup_path);
+    settle ();
+    complete_file_save (restored_path);
+    settle ();
     fill_row (top_dialog (), "Password", "test-password");
     click (button_of (top_dialog (), "Unlock"));
-    g_assert_cmpstr (otpclient_application_get_db_data (app)->db_path, ==, backup_path);
-    g_assert_cmpstr (visible_page (), ==, "list");
     intercept_open = FALSE;
-    remove_sidebar_entry (backup_path);
+    intercept_file_save = FALSE;
+    DatabaseData *restored = otpclient_application_get_db_data (app);
+    g_assert_cmpstr (restored->db_path, ==, restored_path);
+    g_assert_cmpstr (visible_page (), ==, "list");
+
+    /* Saving the restored database rotates its own .bak, not the backup it
+     * came from. */
+    GError *save_err = NULL;
+    update_db (restored, &save_err);
+    g_assert_no_error (save_err);
+    g_autoptr (GBytes) backup_after = g_file_load_bytes (backup_file, NULL, NULL, NULL);
+    g_assert_true (g_bytes_equal (backup_before, backup_after));
+    remove_sidebar_entry (restored_path);
     saved_db_config_restore (&saved);
     review_fixture_clear (&third);
     review_fixture_clear (&second);

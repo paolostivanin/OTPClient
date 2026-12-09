@@ -145,7 +145,8 @@ are interpreted as the next unused value.
 as JSON) and your tokens (a byte-for-byte copy of the encrypted database, written
 with `0600` permissions). *Restore tokens* opens the saved file as an additional
 database in the sidebar - the previously-active database stays on disk untouched,
-so restore is non-destructive.
+so restore is non-destructive. A `.bak` file is never opened in place: OTPClient
+asks where to save a copy and opens that, so the backup itself is left as it was.
 
 A reminder banner appears when no backup is recorded for the active database,
 or when its last recorded backup is more than 30 days old. Backup history and

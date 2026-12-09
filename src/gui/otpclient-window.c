@@ -5528,6 +5528,31 @@ new_db_context_free (NewDbContext *ctx)
     g_free (ctx);
 }
 
+/* Ask for the password of the database at `path`; on success it becomes the
+ * active database. `replace_path` (taken, may be NULL) names the sidebar entry
+ * whose location is being re-picked. */
+static void
+window_prompt_open_database (OTPClientWindow *self,
+                             const gchar     *path,
+                             gchar           *replace_path)
+{
+    OTPClientApplication *app = OTPCLIENT_APPLICATION (
+        gtk_window_get_application (GTK_WINDOW (self)));
+
+    NewDbContext *ctx = g_new0 (NewDbContext, 1);
+    g_weak_ref_init (&ctx->window_ref, self);
+    ctx->db_path = g_strdup (path);
+    ctx->replace_path = replace_path;
+    ctx->origin_generation = (app != NULL)
+        ? otpclient_application_get_lock_generation (app) : 0;
+
+    PasswordDialog *pwd_dlg = password_dialog_new_full (PASSWORD_MODE_DECRYPT,
+                                                        on_database_password_received,
+                                                        ctx,
+                                                        (GDestroyNotify) new_db_context_free);
+    adw_dialog_present (ADW_DIALOG (pwd_dlg), GTK_WIDGET (self));
+}
+
 static void
 on_new_db_file_selected (GObject      *source,
                           GAsyncResult *result,
@@ -5659,22 +5684,149 @@ on_open_db_file_selected (GObject      *source,
         return;
     }
 
-    OTPClientApplication *ctx_app = OTPCLIENT_APPLICATION (
-        gtk_window_get_application (GTK_WINDOW (self)));
-
-    NewDbContext *ctx = g_new0 (NewDbContext, 1);
-    g_weak_ref_init (&ctx->window_ref, self);
-    ctx->db_path = g_strdup (path);
-    ctx->replace_path = g_steal_pointer (&async_ctx->replace_path);
-    ctx->origin_generation = (ctx_app != NULL)
-        ? otpclient_application_get_lock_generation (ctx_app) : 0;
-
-    PasswordDialog *pwd_dlg = password_dialog_new_full (PASSWORD_MODE_DECRYPT,
-                                                        on_database_password_received,
-                                                        ctx,
-                                                        (GDestroyNotify) new_db_context_free);
-    adw_dialog_present (ADW_DIALOG (pwd_dlg), GTK_WIDGET (self));
+    window_prompt_open_database (self, path, g_steal_pointer (&async_ctx->replace_path));
     window_async_context_free (async_ctx);
+}
+
+/* "work.enc.bak" and "work.enc.20261209.bak" both suggest "work-restored.enc". */
+static gchar *
+restored_database_name (const gchar *backup_path)
+{
+    g_autofree gchar *base = g_path_get_basename (backup_path);
+    gchar *enc = strstr (base, ".enc");
+    if (enc != NULL && enc != base)
+        *enc = '\0';
+    else if (g_str_has_suffix (base, ".bak"))
+        base[strlen (base) - strlen (".bak")] = '\0';
+    return g_strdup_printf ("%s-restored.enc", base);
+}
+
+/* TRUE when `path` must not receive a restored copy: a backup file, or a
+ * database that is open or listed in the sidebar. */
+static gboolean
+window_restore_destination_taken (OTPClientWindow *self,
+                                  const gchar     *path)
+{
+    if (g_str_has_suffix (path, ".bak"))
+        return TRUE;
+
+    OTPClientApplication *app = OTPCLIENT_APPLICATION (
+        gtk_window_get_application (GTK_WINDOW (self)));
+    DatabaseData *db_data = app != NULL ? otpclient_application_get_db_data (app) : NULL;
+    if (db_data != NULL && db_data->db_path != NULL &&
+        paths_refer_to_same_file (db_data->db_path, path))
+        return TRUE;
+
+    guint n = g_list_model_get_n_items (G_LIST_MODEL (self->db_store));
+    for (guint i = 0; i < n; i++) {
+        g_autoptr (DatabaseEntry) entry = g_list_model_get_item (G_LIST_MODEL (self->db_store), i);
+        const gchar *entry_path = database_entry_get_path (entry);
+        if (entry_path != NULL && paths_refer_to_same_file (entry_path, path))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static void
+on_restore_copy_saved (GObject      *source,
+                       GAsyncResult *result,
+                       gpointer      user_data)
+{
+    WindowAsyncContext *async_ctx = user_data;
+    g_autoptr (OTPClientWindow) self = g_weak_ref_get (&async_ctx->window_ref);
+    if (self == NULL) {
+        window_async_context_free (async_ctx);
+        return;
+    }
+
+    GError *err = NULL;
+    g_autoptr (GFile) file = gtk_file_dialog_save_finish (GTK_FILE_DIALOG (source), result, &err);
+    if (g_error_matches (err, G_IO_ERROR, G_IO_ERROR_CANCELLED) || self->disposing || file == NULL) {
+        g_clear_error (&err);
+        window_async_context_free (async_ctx);
+        return;
+    }
+    g_clear_error (&err);
+
+    g_autofree gchar *path = g_file_get_path (file);
+    if (path == NULL) {
+        show_error_toast (self, "%s",
+                          _("That location is not a file on this computer. Pick a local folder instead."));
+        window_async_context_free (async_ctx);
+        return;
+    }
+    if (window_async_session_changed (self, async_ctx)) {
+        window_async_context_free (async_ctx);
+        return;
+    }
+    if (window_restore_destination_taken (self, path)) {
+        show_error_toast (self, "%s",
+                          _("Save the restored database as a new file, not over a backup or a database OTPClient already uses."));
+        window_async_context_free (async_ctx);
+        return;
+    }
+
+    g_autofree gchar *error_msg = db_copy_to (async_ctx->backup_source, path);
+    if (error_msg != NULL) {
+        show_error_toast (self, "%s", error_msg);
+        window_async_context_free (async_ctx);
+        return;
+    }
+
+    window_prompt_open_database (self, path, NULL);
+    window_async_context_free (async_ctx);
+}
+
+static void
+on_restore_file_selected (GObject      *source,
+                          GAsyncResult *result,
+                          gpointer      user_data)
+{
+    WindowAsyncContext *async_ctx = user_data;
+    g_autoptr (OTPClientWindow) self = g_weak_ref_get (&async_ctx->window_ref);
+    if (self == NULL) {
+        window_async_context_free (async_ctx);
+        return;
+    }
+
+    GError *err = NULL;
+    g_autoptr (GFile) file = gtk_file_dialog_open_finish (GTK_FILE_DIALOG (source), result, &err);
+    if (g_error_matches (err, G_IO_ERROR, G_IO_ERROR_CANCELLED) || self->disposing || file == NULL) {
+        g_clear_error (&err);
+        window_async_context_free (async_ctx);
+        return;
+    }
+    g_clear_error (&err);
+
+    g_autofree gchar *path = g_file_get_path (file);
+    if (path == NULL || window_async_session_changed (self, async_ctx)) {
+        window_async_context_free (async_ctx);
+        return;
+    }
+
+    if (!g_str_has_suffix (path, ".bak")) {
+        window_prompt_open_database (self, path, NULL);
+        window_async_context_free (async_ctx);
+        return;
+    }
+
+    /* Opening a backup in place would turn it into a live database: its own
+     * saves would rewrite the backup, and the next save of the database it
+     * came from would replace it. Restore into a new file instead. */
+    GtkFileDialog *dialog = gtk_file_dialog_new ();
+    gtk_file_dialog_set_title (dialog, _("Save Restored Database"));
+    g_autoptr (GFile) folder = g_file_get_parent (file);
+    if (folder != NULL)
+        gtk_file_dialog_set_initial_folder (dialog, folder);
+    g_autofree gchar *suggested = restored_database_name (path);
+    gtk_file_dialog_set_initial_name (dialog, suggested);
+
+    g_clear_object (&self->file_dialog_cancellable);
+    self->file_dialog_cancellable = g_cancellable_new ();
+    async_ctx->backup_source = g_steal_pointer (&path);
+    gtk_file_dialog_save (dialog, GTK_WINDOW (self), self->file_dialog_cancellable,
+                          on_restore_copy_saved, async_ctx);
+    g_object_unref (dialog);
 }
 
 static gboolean
@@ -5840,10 +5992,11 @@ action_restore_tokens (GtkWidget  *widget,
     if (window_database_is_unavailable (self))
         return;
 
-    /* Reuse the same picker -> password -> load_db -> add-to-sidebar pipeline
-     * as the sidebar Open button. The previously active database is kept on
-     * disk; the restored file becomes the active DB and is appended to the
-     * sidebar so the user can switch between them. */
+    /* Ends in the same password -> load_db -> add-to-sidebar pipeline as the
+     * sidebar Open button. The previously active database is kept on disk; the
+     * restored file becomes the active DB and is appended to the sidebar so the
+     * user can switch between them. A .bak file is first copied to a new file
+     * (on_restore_file_selected), so the backup itself is never opened. */
     GtkFileDialog *dialog = gtk_file_dialog_new ();
     gtk_file_dialog_set_title (dialog, _("Restore tokens"));
 
@@ -5860,7 +6013,7 @@ action_restore_tokens (GtkWidget  *widget,
     g_clear_object (&self->file_dialog_cancellable);
     self->file_dialog_cancellable = g_cancellable_new ();
     gtk_file_dialog_open (dialog, GTK_WINDOW (self), self->file_dialog_cancellable,
-                          on_open_db_file_selected, window_async_context_new (self));
+                          on_restore_file_selected, window_async_context_new (self));
     g_object_unref (dialog);
 }
 
