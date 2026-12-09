@@ -97,6 +97,11 @@ google_migration_decode_full (const gchar          *uri,
                      "Google migration payload is malformed or contains too many tokens.");
         return NULL;
     }
+    /* Generators other than Google Authenticator often leave the batch fields
+     * out, and protobuf reads a missing field as 0. A payload that says
+     * nothing about batches is a single, complete batch. */
+    if (payload->batch_size == 0 && payload->batch_index == 0)
+        payload->batch_size = 1;
     if (payload->batch_size <= 0 ||
         payload->batch_size > (gint32) MAX_MIGRATION_BATCHES ||
         payload->batch_index < 0 ||
@@ -115,16 +120,19 @@ google_migration_decode_full (const gchar          *uri,
     GSList *result = NULL;
     for (gsize i = 0; i < payload->n_otp_parameters; i++) {
         MigrationPayload__OtpParameters *src = payload->otp_parameters[i];
-        if (src == NULL || src->secret.data == NULL || src->secret.len == 0 ||
-            src->name == NULL || src->name[0] == '\0') {
+        if (src == NULL || src->secret.data == NULL || src->secret.len == 0) {
             otp_import_diagnostics_add (diagnostics, (guint) i, _("Invalid or unsupported Google migration token."));
             continue;
         }
 
+        /* A missing name is not a reason to drop the token: issuer-only
+         * tokens are valid (#458), and one with neither gets a placeholder
+         * name below (#462). */
         otp_t *otp = g_new0 (otp_t, 1);
         otp->issuer = g_strdup (src->issuer != NULL ? src->issuer : "");
-        const gchar *account = src->name;
-        const gchar *colon = strchr (src->name, ':');
+        const gchar *name = src->name != NULL ? src->name : "";
+        const gchar *account = name;
+        const gchar *colon = strchr (name, ':');
         if (colon != NULL && colon[1] != '\0')
             account = colon + 1;
         otp->account_name = g_strdup (account);

@@ -23,6 +23,8 @@
 #include "dialogs/sensitive-dialog.h"
 #include "autostart.h"
 #include "version.h"
+#include <qrencode.h>
+#include "google-migration.pb-c.h"
 
 /* New password for the change-password flows. It has to rate above very
  * weak, or the dialog stops at the weak-password confirmation instead. */
@@ -776,6 +778,102 @@ test_import_preview_duplicates_and_conflicts (void)
     g_assert_cmpuint (summary.added, ==, 2);
     g_assert_cmpuint (summary.skipped_duplicates, ==, 2);
     g_assert_cmpuint (json_array_size (fixture.db->in_memory_json_data), ==, 3);
+    g_object_unref (dialog);
+    review_fixture_clear (&fixture);
+}
+
+/* Render `payload` as a black on white QR code PNG at `path`. */
+static void
+write_qr_png (const gchar *payload, const gchar *path)
+{
+    QRcode *qrcode = QRcode_encodeString (payload, 0, QR_ECLEVEL_M, QR_MODE_8, 1);
+    g_assert_nonnull (qrcode);
+    const int scale = 6, border = 4;
+    const int size = (qrcode->width + border * 2) * scale;
+    GdkPixbuf *pixbuf = gdk_pixbuf_new (GDK_COLORSPACE_RGB, FALSE, 8, size, size);
+    gdk_pixbuf_fill (pixbuf, 0xffffffff);
+    guchar *pixels = gdk_pixbuf_get_pixels (pixbuf);
+    const int stride = gdk_pixbuf_get_rowstride (pixbuf);
+    for (int y = 0; y < qrcode->width; y++)
+        for (int x = 0; x < qrcode->width; x++) {
+            if ((qrcode->data[y * qrcode->width + x] & 0x1) == 0)
+                continue;
+            for (int yy = 0; yy < scale; yy++)
+                memset (pixels + (gsize) ((y + border) * scale + yy) * stride + (gsize) (x + border) * scale * 3,
+                        0, (gsize) scale * 3);
+        }
+    GError *err = NULL;
+    g_assert_true (gdk_pixbuf_save (pixbuf, path, "png", &err, NULL));
+    g_assert_no_error (err);
+    g_object_unref (pixbuf);
+    QRcode_free (qrcode);
+}
+
+/* A Google migration QR with one valid entry and one without a secret goes
+ * through the import dialog's file path: the invalid entry is counted once,
+ * not once by the decoder and again by the dialog. */
+static void
+test_import_google_qr_counts_skipped_once (void)
+{
+    ReviewFixture fixture;
+    g_autoptr (OTPEntry) entry = attach_fixture (&fixture);
+    (void) entry;
+
+    guint8 secret[] = { 0x48, 0x65, 0x6c, 0x6c, 0x6f };
+    gchar name[] = "Example:carol";
+    gchar issuer[] = "Example";
+    MigrationPayload__OtpParameters valid = MIGRATION_PAYLOAD__OTP_PARAMETERS__INIT;
+    valid.secret.data = secret;
+    valid.secret.len = sizeof secret;
+    valid.name = name;
+    valid.issuer = issuer;
+    valid.type = MIGRATION_PAYLOAD__OTP_TYPE__OTP_TYPE_TOTP;
+    MigrationPayload__OtpParameters no_secret = MIGRATION_PAYLOAD__OTP_PARAMETERS__INIT;
+    no_secret.name = name;
+    MigrationPayload payload = MIGRATION_PAYLOAD__INIT;
+    MigrationPayload__OtpParameters *parameters[] = { &valid, &no_secret };
+    payload.n_otp_parameters = G_N_ELEMENTS (parameters);
+    payload.otp_parameters = parameters;
+    payload.batch_size = 1;
+    gsize packed_len = migration_payload__get_packed_size (&payload);
+    g_autofree guchar *packed = g_malloc (packed_len);
+    migration_payload__pack (&payload, packed);
+    g_autofree gchar *base64 = g_base64_encode (packed, packed_len);
+    g_autofree gchar *escaped = g_uri_escape_string (base64, NULL, FALSE);
+    g_autofree gchar *uri = g_strdup_printf ("otpauth-migration://offline?data=%s", escaped);
+    g_autofree gchar *png = g_build_filename (fixture.dir, "migration.png", NULL);
+    write_qr_png (uri, png);
+
+    ImportSummary summary = {0};
+    ImportDialog *dialog = import_dialog_new (fixture.db, GTK_WIDGET (win),
+                                               capture_import_summary, &summary);
+    g_object_ref_sink (dialog);
+    adw_dialog_present (ADW_DIALOG (dialog), GTK_WIDGET (win));
+    AdwComboRow *format = ADW_COMBO_ROW (find_widget (GTK_WIDGET (dialog), ADW_TYPE_COMBO_ROW, "Format"));
+    g_assert_nonnull (format);
+    GListModel *formats = adw_combo_row_get_model (format);
+    guint google = GTK_INVALID_LIST_POSITION;
+    for (guint i = 0; i < g_list_model_get_n_items (formats); i++)
+        if (g_strcmp0 (gtk_string_list_get_string (GTK_STRING_LIST (formats), i), "Google QR (File)") == 0)
+            google = i;
+    g_assert_cmpuint (google, !=, GTK_INVALID_LIST_POSITION);
+    adw_combo_row_set_selected (format, google);
+
+    intercept_open = TRUE;
+    g_signal_emit_by_name (find_widget (GTK_WIDGET (dialog), GTK_TYPE_BUTTON, "Select File & Import"), "clicked");
+    choose_existing_file (png);
+    GtkWidget *commit = NULL;
+    gint64 deadline = g_get_monotonic_time () + 10 * G_USEC_PER_SEC;
+    while ((commit = find_widget (GTK_WIDGET (dialog), GTK_TYPE_BUTTON, "Import Selected")) == NULL &&
+           g_get_monotonic_time () < deadline)
+        g_main_context_iteration (NULL, FALSE);
+    intercept_open = FALSE;
+    g_assert_nonnull (commit);
+    g_signal_emit_by_name (commit, "clicked");
+    settle ();
+    g_assert_cmpuint (summary.added, ==, 1);
+    g_assert_cmpuint (summary.skipped_invalid, ==, 1);
+    g_assert_cmpuint (json_array_size (fixture.db->in_memory_json_data), ==, 2);
     g_object_unref (dialog);
     review_fixture_clear (&fixture);
 }
@@ -3383,6 +3481,7 @@ main (int argc, char **argv)
     g_test_add_func ("/gui-flows/bulk-selection-mode", test_bulk_selection_mode_refreshes_rows);
     g_test_add_func ("/gui-flows/bulk-selection-follows-filter", test_bulk_selection_follows_filter);
     g_test_add_func ("/gui-flows/import-preview", test_import_preview_duplicates_and_conflicts);
+    g_test_add_func ("/gui-flows/import-google-qr-skipped-once", test_import_google_qr_counts_skipped_once);
     g_test_add_func ("/gui-flows/dialog-lock-and-export-validation", test_dialog_lock_and_export_validation);
     g_test_add_func ("/gui-flows/export-file-types", test_export_file_types);
     g_test_add_func ("/gui-flows/export-extension-overwrite", test_export_extension_overwrite);
