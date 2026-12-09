@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: OTPClient\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-09 17:26+0100\n"
+"POT-Creation-Date: 2026-12-09 18:03+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -59,9 +59,9 @@ msgid ""
 "Error: %s"
 msgstr ""
 
-#: ../src/gui/otpclient-application.c:310 ../src/gui/otpclient-window.c:4183
-#: ../src/gui/otpclient-window.c:4276 ../src/gui/otpclient-window.c:4364
-#: ../src/gui/otpclient-window.c:4380 ../src/gui/dialogs/kdf-dialog.c:89
+#: ../src/gui/otpclient-application.c:310 ../src/gui/otpclient-window.c:4226
+#: ../src/gui/otpclient-window.c:4319 ../src/gui/otpclient-window.c:4407
+#: ../src/gui/otpclient-window.c:4423 ../src/gui/dialogs/kdf-dialog.c:89
 #: ../src/gui/dialogs/settings-dialog.c:164
 msgid "unknown error"
 msgstr ""
@@ -97,8 +97,8 @@ msgid "Current password is incorrect"
 msgstr ""
 
 #: ../src/gui/otpclient-application.c:573
-#: ../src/gui/otpclient-application.c:1076 ../src/gui/otpclient-window.c:4855
-#: ../src/gui/otpclient-window.c:5863 ../src/gui/dialogs/import-dialog.c:498
+#: ../src/gui/otpclient-application.c:1076 ../src/gui/otpclient-window.c:4898
+#: ../src/gui/otpclient-window.c:5908 ../src/gui/dialogs/import-dialog.c:498
 #: ../src/gui/dialogs/import-dialog.c:524
 #: ../src/gui/dialogs/password-dialog.c:199
 #: ../src/gui/dialogs/password-dialog.c:213
@@ -135,11 +135,11 @@ msgstr ""
 msgid "Database File Not Found"
 msgstr ""
 
-#: ../src/gui/otpclient-application.c:826 ../src/gui/otpclient-window.c:3738
-#: ../src/gui/otpclient-window.c:3842 ../src/gui/otpclient-window.c:4331
-#: ../src/gui/otpclient-window.c:5021 ../src/gui/otpclient-window.c:5229
-#: ../src/gui/otpclient-window.c:5352 ../src/gui/otpclient-window.c:6178
-#: ../src/gui/otpclient-window.c:6308 ../src/gui/otpclient-window-undo.c:307
+#: ../src/gui/otpclient-application.c:826 ../src/gui/otpclient-window.c:3781
+#: ../src/gui/otpclient-window.c:3885 ../src/gui/otpclient-window.c:4374
+#: ../src/gui/otpclient-window.c:5064 ../src/gui/otpclient-window.c:5272
+#: ../src/gui/otpclient-window.c:5395 ../src/gui/otpclient-window.c:6224
+#: ../src/gui/otpclient-window.c:6375 ../src/gui/otpclient-window-undo.c:307
 #: ../src/gui/otpclient-window-undo.c:375
 msgid "Cancel"
 msgstr ""
@@ -148,18 +148,18 @@ msgstr ""
 msgid "Locate…"
 msgstr ""
 
-#: ../src/gui/otpclient-application.c:835 ../src/gui/otpclient-window.c:4989
+#: ../src/gui/otpclient-application.c:835 ../src/gui/otpclient-window.c:5032
 #: ../src/gui/dialogs/settings-dialog.c:168
 #: ../src/gui/dialogs/settings-dialog.c:542
 msgid "OK"
 msgstr ""
 
 #: ../src/gui/otpclient-application.c:974
-#: ../src/gui/otpclient-application.c:982 ../src/gui/otpclient-window.c:5876
+#: ../src/gui/otpclient-application.c:982 ../src/gui/otpclient-window.c:5922
 msgid "The database password was incorrect. Please try again."
 msgstr ""
 
-#: ../src/gui/otpclient-application.c:998 ../src/gui/otpclient-window.c:5880
+#: ../src/gui/otpclient-application.c:998 ../src/gui/otpclient-window.c:5926
 #, c-format
 msgid "Could not open database: %s"
 msgstr ""
@@ -179,7 +179,7 @@ msgstr ""
 msgid "A database encryption change is still in progress"
 msgstr ""
 
-#: ../src/gui/otpclient-application.c:1891
+#: ../src/gui/otpclient-application.c:1885
 msgid "Start with the window hidden in the system tray"
 msgstr ""
 
@@ -198,7 +198,7 @@ msgid_plural "%u selected"
 msgstr[0] ""
 msgstr[1] ""
 
-#: ../src/gui/otpclient-window.c:793 ../src/gui/dialogs/whats-new-dialog.c:144
+#: ../src/gui/otpclient-window.c:793 ../src/gui/dialogs/whats-new-dialog.c:145
 msgid "Done"
 msgstr ""
 
@@ -249,7 +249,7 @@ msgstr ""
 msgid "Account"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:1814 ../src/gui/otpclient-window.c:3822
+#: ../src/gui/otpclient-window.c:1814 ../src/gui/otpclient-window.c:3865
 #: ../src/gui/dialogs/edit-token-dialog.c:214
 #: ../src/gui/dialogs/manual-add-dialog.c:346
 msgid "Issuer"
@@ -259,13 +259,13 @@ msgstr ""
 msgid "OTP Value"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:2033 ../src/gui/otpclient-window.c:5634
-#: ../src/gui/otpclient-window.c:5947
+#: ../src/gui/otpclient-window.c:2033 ../src/gui/otpclient-window.c:5677
+#: ../src/gui/otpclient-window.c:5993
 msgid "Please wait, the database is still being unlocked."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:2035 ../src/gui/otpclient-window.c:4532
-#: ../src/gui/otpclient-window.c:5853
+#: ../src/gui/otpclient-window.c:2035 ../src/gui/otpclient-window.c:4575
+#: ../src/gui/otpclient-window.c:5897
 msgid "Please wait for the current database operation to finish."
 msgstr ""
 
@@ -281,493 +281,493 @@ msgstr ""
 msgid "Database file not found"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:2374
+#: ../src/gui/otpclient-window.c:2417
 #, c-format
 msgid "OTP for %s copied to clipboard"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:2415
+#: ../src/gui/otpclient-window.c:2458
 msgid "Failed to save HOTP counter"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:2486
+#: ../src/gui/otpclient-window.c:2529
 msgid "Open database"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:2489
+#: ../src/gui/otpclient-window.c:2532
 msgid "Generate"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:2492
+#: ../src/gui/otpclient-window.c:2535
 msgid "Copy"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:2567
+#: ../src/gui/otpclient-window.c:2610
 msgid "Action"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:2841
+#: ../src/gui/otpclient-window.c:2884
 msgid "Could not reorder tokens."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:2911
+#: ../src/gui/otpclient-window.c:2954
 #, c-format
 msgid "Failed to save reordered tokens: %s"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3194 ../src/gui/otpclient-window.c:3213
-#: ../src/gui/otpclient-window.c:3227 ../src/gui/otpclient-window.c:6471
+#: ../src/gui/otpclient-window.c:3237 ../src/gui/otpclient-window.c:3256
+#: ../src/gui/otpclient-window.c:3270 ../src/gui/otpclient-window.c:6538
 msgid "Ungrouped"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3210 ../src/gui/otpclient-window.c:6470
+#: ../src/gui/otpclient-window.c:3253 ../src/gui/otpclient-window.c:6537
 msgid "All"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3586
+#: ../src/gui/otpclient-window.c:3629
 #, c-format
 msgid "Invalid token %u"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3613
+#: ../src/gui/otpclient-window.c:3656
 msgid "Token needs repair."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3621
+#: ../src/gui/otpclient-window.c:3664
 msgid "Repair…"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3622 ../src/gui/otpclient-window.c:3739
+#: ../src/gui/otpclient-window.c:3665 ../src/gui/otpclient-window.c:3782
 #: ../src/gui/otpclient-window-undo.c:308
 #: ../src/gui/otpclient-window-undo.c:376 ../src/gui/ui/context-menus.ui:20
 msgid "Delete"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3698
+#: ../src/gui/otpclient-window.c:3741
 msgid "The database changed. Reopen the review before deleting."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3705
+#: ../src/gui/otpclient-window.c:3748
 msgid "Could not delete the quarantined token."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3735
+#: ../src/gui/otpclient-window.c:3778
 #, c-format
 msgid "\"%s\" will be deleted permanently. This cannot be undone."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3737
+#: ../src/gui/otpclient-window.c:3780
 msgid "Delete Quarantined Token?"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3769
+#: ../src/gui/otpclient-window.c:3812
 msgid "The database changed. Reopen the repair form before saving."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3784
+#: ../src/gui/otpclient-window.c:3827
 msgid "Repair failed"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3784
+#: ../src/gui/otpclient-window.c:3827
 msgid "Invalid token fields."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3785 ../src/gui/otpclient-window.c:3878
-#: ../src/gui/otpclient-window.c:3944
+#: ../src/gui/otpclient-window.c:3828 ../src/gui/otpclient-window.c:3921
+#: ../src/gui/otpclient-window.c:3987
 msgid "Close"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3822
+#: ../src/gui/otpclient-window.c:3865
 #: ../src/gui/dialogs/edit-token-dialog.c:206
 #: ../src/gui/dialogs/manual-add-dialog.c:341
 msgid "Label"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3822
+#: ../src/gui/otpclient-window.c:3865
 #: ../src/gui/dialogs/edit-token-dialog.c:222
 #: ../src/gui/dialogs/manual-add-dialog.c:351
 msgid "Group"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3822
+#: ../src/gui/otpclient-window.c:3865
 #: ../src/gui/dialogs/edit-token-dialog.c:239
 #: ../src/gui/dialogs/manual-add-dialog.c:371
 msgid "Type"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3822
+#: ../src/gui/otpclient-window.c:3865
 msgid "Base32 secret"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3822
+#: ../src/gui/otpclient-window.c:3865
 #: ../src/gui/dialogs/edit-token-dialog.c:244
 #: ../src/gui/dialogs/manual-add-dialog.c:381
 msgid "Algorithm"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3822
+#: ../src/gui/otpclient-window.c:3865
 #: ../src/gui/dialogs/edit-token-dialog.c:250
 #: ../src/gui/dialogs/manual-add-dialog.c:392
 msgid "Digits"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3822
+#: ../src/gui/otpclient-window.c:3865
 msgid "Period"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3822
+#: ../src/gui/otpclient-window.c:3865
 #: ../src/gui/dialogs/manual-add-dialog.c:410
 msgid "Counter"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3841
+#: ../src/gui/otpclient-window.c:3884
 msgid "Repair token"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3841
+#: ../src/gui/otpclient-window.c:3884
 msgid ""
 "Correct the fields below. The repaired token is validated before it replaces "
 "the quarantined copy."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3842
+#: ../src/gui/otpclient-window.c:3885
 msgid "Validate and Save"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3876
+#: ../src/gui/otpclient-window.c:3919
 msgid "Tokens requiring repair"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3877
+#: ../src/gui/otpclient-window.c:3920
 msgid ""
 "These entries were preserved because their OTP fields are invalid. Repair "
 "and validate an entry, or delete it explicitly."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3905
+#: ../src/gui/otpclient-window.c:3948
 msgid "No tokens were imported."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3907
+#: ../src/gui/otpclient-window.c:3950
 #, c-format
 msgid "Imported %u token."
 msgid_plural "Imported %u tokens."
 msgstr[0] ""
 msgstr[1] ""
 
-#: ../src/gui/otpclient-window.c:3911
+#: ../src/gui/otpclient-window.c:3954
 #, c-format
 msgid "Imported %u; skipped %u duplicates, %u invalid, and %u not selected."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3915
+#: ../src/gui/otpclient-window.c:3958
 #, c-format
 msgid "Imported %u, skipped %u duplicate and %u invalid."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3920
+#: ../src/gui/otpclient-window.c:3963
 #, c-format
 msgid "Imported %u, skipped %u invalid."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3923
+#: ../src/gui/otpclient-window.c:3966
 #, c-format
 msgid "Skipped %u duplicate."
 msgid_plural "Skipped %u duplicates."
 msgstr[0] ""
 msgstr[1] ""
 
-#: ../src/gui/otpclient-window.c:3927
+#: ../src/gui/otpclient-window.c:3970
 #, c-format
 msgid "Imported %u, skipped %u duplicate."
 msgid_plural "Imported %u, skipped %u duplicates."
 msgstr[0] ""
 msgstr[1] ""
 
-#: ../src/gui/otpclient-window.c:3935
+#: ../src/gui/otpclient-window.c:3978
 #, c-format
 msgid "Imported batch %u of %u. Scan the remaining Google migration QR codes."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:3943
+#: ../src/gui/otpclient-window.c:3986
 msgid "Import completed with skipped entries"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:4025
+#: ../src/gui/otpclient-window.c:4068
 msgid "QR code is not an OTP URI"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:4035
+#: ../src/gui/otpclient-window.c:4078
 #, c-format
 msgid "Failed to add scanned token: %s"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:4183 ../src/gui/otpclient-window.c:4379
+#: ../src/gui/otpclient-window.c:4226 ../src/gui/otpclient-window.c:4422
 #, c-format
 msgid "Could not read QR code: %s"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:4203
+#: ../src/gui/otpclient-window.c:4246
 msgid "Select QR Code Image"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:4206
+#: ../src/gui/otpclient-window.c:4249
 msgid "Image Files"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:4275
+#: ../src/gui/otpclient-window.c:4318
 #, c-format
 msgid "Webcam scan failed: %s"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:4305
+#: ../src/gui/otpclient-window.c:4348
 msgid "A webcam scan is already running."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:4314
+#: ../src/gui/otpclient-window.c:4357
 msgid "Scan QR Code"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:4329
+#: ../src/gui/otpclient-window.c:4372
 msgid "Scanning for a QR code…"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:4363
+#: ../src/gui/otpclient-window.c:4406
 #, c-format
 msgid "No image on clipboard: %s"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:4401
+#: ../src/gui/otpclient-window.c:4444
 msgid "No display available"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:4407
+#: ../src/gui/otpclient-window.c:4450
 msgid "Clipboard is not available"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:4497 ../src/gui/otpclient-window.c:5754
+#: ../src/gui/otpclient-window.c:4540 ../src/gui/otpclient-window.c:5797
 #: ../src/gui/dialogs/export-dialog.c:323
 #: ../src/gui/dialogs/settings-dialog.c:555
 msgid ""
 "That location is not a file on this computer. Pick a local folder instead."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:4512 ../src/gui/otpclient-window.c:4573
+#: ../src/gui/otpclient-window.c:4555 ../src/gui/otpclient-window.c:4616
 msgid "No database is currently open."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:4524
+#: ../src/gui/otpclient-window.c:4567
 msgid "The database changed while the file chooser was open. Backup cancelled."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:4551
+#: ../src/gui/otpclient-window.c:4594
 msgid "Token database backed up"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:4578 ../src/gui/dialogs/settings-dialog.c:1065
+#: ../src/gui/otpclient-window.c:4621 ../src/gui/dialogs/settings-dialog.c:1065
 msgid "Back up tokens"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:4718
+#: ../src/gui/otpclient-window.c:4761
 #, c-format
 msgid "Could not assign the selected group: %s"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:4719 ../src/gui/otpclient-window.c:5294
+#: ../src/gui/otpclient-window.c:4762 ../src/gui/otpclient-window.c:5337
 #: ../src/gui/otpclient-window-undo.c:193
 #: ../src/gui/otpclient-window-undo.c:338
 msgid "database write failed"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:4723
+#: ../src/gui/otpclient-window.c:4766
 msgid "Group updated for selected tokens"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:4781
+#: ../src/gui/otpclient-window.c:4824
 msgid "Could not create an OTP URI for this token."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:4864
+#: ../src/gui/otpclient-window.c:4907
 #, c-format
 msgid "Could not open target database: %s"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:4873
+#: ../src/gui/otpclient-window.c:4916
 msgid ""
 "Could not stage the token in the target database. The token was not moved."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:4881
+#: ../src/gui/otpclient-window.c:4924
 #, c-format
 msgid "Could not write token to target database: %s"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:4906
+#: ../src/gui/otpclient-window.c:4949
 msgid ""
 "The token was copied to the target database, but the source database changed "
 "meanwhile. The token now exists in both databases; please remove the "
 "outdated copy manually."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:4921
+#: ../src/gui/otpclient-window.c:4964
 #, c-format
 msgid ""
 "Could not remove the token from the source database: %s. The token now "
 "exists in both databases; please remove the duplicate manually."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:4987 ../src/gui/otpclient-window.c:5020
+#: ../src/gui/otpclient-window.c:5030 ../src/gui/otpclient-window.c:5063
 msgid "Move Token"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:4988
+#: ../src/gui/otpclient-window.c:5031
 msgid "No other databases available. Open or create another database first."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:5009
+#: ../src/gui/otpclient-window.c:5052
 msgid "Could not allocate memory to stage the token. The token was not moved."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:5016
+#: ../src/gui/otpclient-window.c:5059
 #, c-format
 msgid "Select the database to move \"%s\" to:"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:5017
+#: ../src/gui/otpclient-window.c:5060
 msgid "token"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:5087
+#: ../src/gui/otpclient-window.c:5130
 #, c-format
 msgid "Failed to change group: %s"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:5228
+#: ../src/gui/otpclient-window.c:5271
 msgid "New Group"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:5228
+#: ../src/gui/otpclient-window.c:5271
 msgid "Enter a name for the new group:"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:5229
+#: ../src/gui/otpclient-window.c:5272
 msgid "Add"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:5234
+#: ../src/gui/otpclient-window.c:5277
 msgid "Group name"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:5293
+#: ../src/gui/otpclient-window.c:5336
 #, c-format
 msgid "Could not update group: %s"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:5326
+#: ../src/gui/otpclient-window.c:5369
 msgid "There are no groups to manage."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:5347
+#: ../src/gui/otpclient-window.c:5390
 msgid "New group name"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:5351 ../src/gui/ui/window.ui:410
+#: ../src/gui/otpclient-window.c:5394 ../src/gui/ui/window.ui:410
 msgid "Manage Groups"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:5351
+#: ../src/gui/otpclient-window.c:5394
 msgid ""
 "Rename a group across all its tokens, or remove the group from those tokens."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:5353
+#: ../src/gui/otpclient-window.c:5396
 msgid "Remove Group"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:5354
+#: ../src/gui/otpclient-window.c:5397
 msgid "Rename Group"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:5483
+#: ../src/gui/otpclient-window.c:5526
 msgid "New Group…"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:5484
+#: ../src/gui/otpclient-window.c:5527
 msgid "Remove from Group"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:5490
+#: ../src/gui/otpclient-window.c:5533
 msgid "Set Group"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:5639
+#: ../src/gui/otpclient-window.c:5682
 msgid "Create New Database"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:5764
+#: ../src/gui/otpclient-window.c:5807
 msgid ""
 "Save the restored database as a new file, not over a backup or a database "
 "OTPClient already uses."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:5817
+#: ../src/gui/otpclient-window.c:5860
 msgid "Save Restored Database"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:5849
+#: ../src/gui/otpclient-window.c:5892
 msgid "The session changed while this dialog was open. Please try again."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:5878
+#: ../src/gui/otpclient-window.c:5924
 #, c-format
 msgid "Could not create database: %s"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:5893
+#: ../src/gui/otpclient-window.c:5939
 msgid ""
 "The database is still being unlocked. Please wait a moment and try again."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:5952
+#: ../src/gui/otpclient-window.c:5998
 msgid "Locate Database"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:5953 ../src/gui/ui/window.ui:318
+#: ../src/gui/otpclient-window.c:5999 ../src/gui/ui/window.ui:318
 msgid "Open Database"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:5956
+#: ../src/gui/otpclient-window.c:6002
 msgid "OTPClient Database (*.enc)"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:6001 ../src/gui/dialogs/settings-dialog.c:1071
+#: ../src/gui/otpclient-window.c:6047 ../src/gui/dialogs/settings-dialog.c:1071
 msgid "Restore tokens"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:6004
+#: ../src/gui/otpclient-window.c:6050
 msgid "OTPClient Database (*.enc, *.bak)"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:6177
+#: ../src/gui/otpclient-window.c:6223
 msgid "Rename Database"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:6179 ../src/gui/ui/context-menus.ui:28
+#: ../src/gui/otpclient-window.c:6225 ../src/gui/ui/context-menus.ui:28
 msgid "Rename"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:6303
+#: ../src/gui/otpclient-window.c:6370
 #, c-format
 msgid ""
 "Remove \"%s\" from the database list?\n"
 "The database file will not be deleted."
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:6307
+#: ../src/gui/otpclient-window.c:6374
 msgid "Remove Database"
 msgstr ""
 
-#: ../src/gui/otpclient-window.c:6309
+#: ../src/gui/otpclient-window.c:6376
 msgid "Remove"
 msgstr ""
 
@@ -834,9 +834,9 @@ msgstr ""
 msgid "Error"
 msgstr ""
 
-#: ../src/gui/google-migration.c:120 ../src/gui/google-migration.c:144
-#: ../src/gui/google-migration.c:161 ../src/gui/google-migration.c:173
-#: ../src/gui/google-migration.c:186
+#: ../src/gui/google-migration.c:124 ../src/gui/google-migration.c:152
+#: ../src/gui/google-migration.c:169 ../src/gui/google-migration.c:181
+#: ../src/gui/google-migration.c:194
 msgid "Invalid or unsupported Google migration token."
 msgstr ""
 
@@ -1341,7 +1341,7 @@ msgid ""
 msgstr ""
 
 #: ../src/gui/dialogs/password-dialog.c:147
-#: ../src/gui/dialogs/whats-new-dialog.c:251
+#: ../src/gui/dialogs/whats-new-dialog.c:252
 msgid "Back"
 msgstr ""
 
@@ -1787,15 +1787,16 @@ msgid ""
 "You can restore a backup from Settings even when no database is open. "
 "Restoring a .bak file asks where to save a copy and opens the copy, so the "
 "backup itself stays untouched. The import preview counts skipped Google "
-"migration entries once and reports Aegis group memberships that could not be "
-"kept. Use the eye button to reveal a seed when adding a token manually."
-msgstr ""
-
-#: ../src/gui/dialogs/whats-new-dialog.c:129
-msgid "Find the Right Token"
+"migration entries once, imports Google migration codes made by other apps in "
+"full, and reports Aegis group memberships that could not be kept. Use the "
+"eye button to reveal a seed when adding a token manually."
 msgstr ""
 
 #: ../src/gui/dialogs/whats-new-dialog.c:130
+msgid "Find the Right Token"
+msgstr ""
+
+#: ../src/gui/dialogs/whats-new-dialog.c:131
 msgid ""
 "Desktop search results now show the issuer and database name. On the command "
 "line, add --group to a show command to filter results by group before "
@@ -1803,8 +1804,8 @@ msgid ""
 "option combinations are now refused."
 msgstr ""
 
-#: ../src/gui/dialogs/whats-new-dialog.c:146
-#: ../src/gui/dialogs/whats-new-dialog.c:266
+#: ../src/gui/dialogs/whats-new-dialog.c:147
+#: ../src/gui/dialogs/whats-new-dialog.c:267
 msgid "Next"
 msgstr ""
 
@@ -1837,16 +1838,16 @@ msgid ""
 "OTPClient cannot change automatically."
 msgstr ""
 
-#: ../src/common/aegis.c:698
+#: ../src/common/aegis.c:701
 msgid "Missing required Aegis token fields."
 msgstr ""
 
-#: ../src/common/aegis.c:748 ../src/common/authpro.c:467
+#: ../src/common/aegis.c:751 ../src/common/authpro.c:467
 #: ../src/common/twofas.c:748
 msgid "Missing or unsupported token type/algorithm."
 msgstr ""
 
-#: ../src/common/aegis.c:765
+#: ../src/common/aegis.c:772
 msgid ""
 "Some Aegis group memberships could not be retained. OTPClient supports one "
 "group per token."
@@ -1883,63 +1884,63 @@ msgstr ""
 msgid "Could not create a temporary file in '%s': %s"
 msgstr ""
 
-#: ../src/common/common.c:832
+#: ../src/common/common.c:838
 #, c-format
 msgid "Could not flush the temporary file: %s"
 msgstr ""
 
-#: ../src/common/common.c:835
+#: ../src/common/common.c:841
 #, c-format
 msgid "Could not close the temporary file: %s"
 msgstr ""
 
-#: ../src/common/common.c:838
+#: ../src/common/common.c:844
 #, c-format
 msgid "Could not save the file to '%s': %s"
 msgstr ""
 
-#: ../src/common/db-common.c:2335
+#: ../src/common/db-common.c:2360
 #, c-format
 msgid "Could not inspect the backup destination: %s"
 msgstr ""
 
-#: ../src/common/db-common.c:2340
+#: ../src/common/db-common.c:2365
 msgid "The backup destination is the source database."
 msgstr ""
 
-#: ../src/common/db-common.c:2350
+#: ../src/common/db-common.c:2375
 msgid "Source path is NULL"
 msgstr ""
 
-#: ../src/common/db-common.c:2351
+#: ../src/common/db-common.c:2376
 msgid "Destination path is NULL"
 msgstr ""
 
-#: ../src/common/db-common.c:2362
+#: ../src/common/db-common.c:2387
 #, c-format
 msgid "Could not inspect the source database: %s"
 msgstr ""
 
-#: ../src/common/db-common.c:2373
+#: ../src/common/db-common.c:2398
 #, c-format
 msgid "Could not set private backup permissions: %s"
 msgstr ""
 
-#: ../src/common/db-common.c:2385
+#: ../src/common/db-common.c:2410
 #, c-format
 msgid "Could not read the source database: %s"
 msgstr ""
 
-#: ../src/common/db-common.c:2390
+#: ../src/common/db-common.c:2415
 msgid "The source database was truncated during the backup."
 msgstr ""
 
-#: ../src/common/db-common.c:2405
+#: ../src/common/db-common.c:2430
 #, c-format
 msgid "Could not verify the source database: %s"
 msgstr ""
 
-#: ../src/common/db-common.c:2410
+#: ../src/common/db-common.c:2435
 msgid "The source database changed during the backup."
 msgstr ""
 

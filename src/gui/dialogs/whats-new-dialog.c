@@ -120,7 +120,8 @@ static const PageInfo whats_new_pages[] = {
            "is open. Restoring a .bak file asks where to save a copy and "
            "opens the copy, so the backup itself stays untouched. The "
            "import preview counts skipped Google migration "
-           "entries once and reports Aegis group memberships that could "
+           "entries once, imports Google migration codes made by other apps "
+           "in full, and reports Aegis group memberships that could "
            "not be kept. Use the eye button to reveal a seed when adding "
            "a token manually.")
     },
