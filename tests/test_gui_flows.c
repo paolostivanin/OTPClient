@@ -782,6 +782,25 @@ test_import_preview_duplicates_and_conflicts (void)
     review_fixture_clear (&fixture);
 }
 
+/* Whether gdk-pixbuf can save a PNG here. In unprivileged Docker CI the
+ * writer can be glycin, whose bwrap sandbox cannot start, so the save fails
+ * at runtime even though the format is registered (see the same probe in
+ * test_qrcode_parser.c). */
+static gboolean
+png_writer_works (void)
+{
+    g_autoptr (GdkPixbuf) probe = gdk_pixbuf_new (GDK_COLORSPACE_RGB, FALSE, 8, 8, 8);
+    gdk_pixbuf_fill (probe, 0xffffffff);
+    g_autofree gchar *tmpfile = NULL;
+    gint fd = g_file_open_tmp ("otpclient-pixbuf-probe-XXXXXX.png", &tmpfile, NULL);
+    if (fd < 0)
+        return FALSE;
+    g_close (fd, NULL);
+    gboolean ok = gdk_pixbuf_save (probe, tmpfile, "png", NULL, NULL);
+    g_unlink (tmpfile);
+    return ok;
+}
+
 /* Render `payload` as a black on white QR code PNG at `path`. */
 static void
 write_qr_png (const gchar *payload, const gchar *path)
@@ -815,6 +834,11 @@ write_qr_png (const gchar *payload, const gchar *path)
 static void
 test_import_google_qr_counts_skipped_once (void)
 {
+    if (!png_writer_works ()) {
+        g_test_skip ("gdk-pixbuf PNG writer unusable in this environment");
+        return;
+    }
+
     ReviewFixture fixture;
     g_autoptr (OTPEntry) entry = attach_fixture (&fixture);
     (void) entry;
