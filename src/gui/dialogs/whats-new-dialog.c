@@ -77,10 +77,17 @@ static const PageInfo welcome_pages[] = {
     {
         "security-high-symbolic",
         N_("Security"),
+#ifdef IS_FLATPAK
+        N_("You can save database passwords in an encrypted file protected "
+           "by the desktop Secret portal. This enables automatic unlock.\n\n"
+           "Choose automatic unlock or Auto-Lock in Settings → Security. "
+           "Both are off by default.")
+#else
         N_("Secret Service integration can store your database password "
            "in the system keyring so the app unlocks automatically after login. "
            "It is disabled by default.\n\n"
            "You can enable it and configure auto-lock in Settings -> Security.")
+#endif
     },
     {
         "preferences-system-symbolic",

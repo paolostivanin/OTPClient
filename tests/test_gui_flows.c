@@ -1910,6 +1910,14 @@ test_autostart_adoption (void)
     g_assert_true (g_file_set_contents (path,
         "[Desktop Entry]\nType=Application\nName=OTPClient\nExec=otpclient\n", -1, NULL));
 
+#ifdef IS_FLATPAK
+    /* A file in the sandbox's config directory says nothing about the
+     * login entry maintained by the Background portal on the host. */
+    g_assert_false (autostart_adopt_existing_entry (app));
+    g_assert_false (otpclient_application_get_autostart (app));
+    g_assert_true (otpclient_application_autostart_key_is_default (app));
+    g_assert_true (g_file_test (path, G_FILE_TEST_EXISTS));
+#else
     g_assert_true (autostart_adopt_existing_entry (app));
     g_assert_true (otpclient_application_get_autostart (app));
     g_assert_true (g_file_test (path, G_FILE_TEST_EXISTS));
@@ -1928,6 +1936,7 @@ test_autostart_adoption (void)
     g_assert_false (autostart_adopt_existing_entry (app));
     g_assert_false (otpclient_application_get_autostart (app));
     g_assert_false (otpclient_application_autostart_key_is_default (app));
+#endif
 
     /* No entry at all is the ordinary first launch: nothing to adopt, and the
      * key is left alone so a file that appears later is still adoptable. */
@@ -3413,7 +3422,7 @@ test_database_picker_preserves_active_database (void)
 }
 
 static void
-test_revoked_keyring_lookup (void)
+test_revoked_keyring_lookup (gconstpointer data)
 {
     ReviewFixture first, second;
     g_autoptr (OTPEntry) entry = attach_fixture (&first);
@@ -3422,14 +3431,22 @@ test_revoked_keyring_lookup (void)
     delay_lookup = TRUE;
     otpclient_application_switch_to_db (app, second.path);
     g_assert_nonnull (pending_lookup);
-    g_autoptr (GSettings) settings = gsettings_common_get_settings ();
-    g_settings_set_boolean (settings, "secret-service", FALSE);
-    settle ();
-    g_assert_true (g_cancellable_is_cancelled (g_task_get_cancellable (pending_lookup)));
-    g_task_return_pointer (pending_lookup, g_strdup ("test-password"), g_free);
+    if (GPOINTER_TO_INT (data)) {
+        /* Cancelling a Secret portal prompt leaves the app's own cancellable
+         * untouched. The database must still offer manual unlock. */
+        g_task_return_new_error (pending_lookup, G_IO_ERROR, G_IO_ERROR_CANCELLED,
+                                 "Permission prompt dismissed");
+    } else {
+        g_autoptr (GSettings) settings = gsettings_common_get_settings ();
+        g_settings_set_boolean (settings, "secret-service", FALSE);
+        settle ();
+        g_assert_true (g_cancellable_is_cancelled (g_task_get_cancellable (pending_lookup)));
+        g_task_return_pointer (pending_lookup, g_strdup ("test-password"), g_free);
+    }
     g_clear_object (&pending_lookup);
     settle ();
     delay_lookup = FALSE;
+    g_assert_false (otpclient_application_get_use_secret_service (app));
     g_assert_false (otpclient_application_is_unlocking (app));
     g_assert_null (otpclient_application_get_db_data (app)->in_memory_json_data);
     g_assert_true (PASSWORD_IS_DIALOG (top_dialog ()));
@@ -3491,7 +3508,10 @@ main (int argc, char **argv)
     win = OTPCLIENT_WINDOW (otpclient_application_get_window (app));
     otpclient_application_set_disable_notifications (app, TRUE);
     g_test_add_func ("/gui-flows/database-picker-and-recovery", test_database_picker_preserves_active_database);
-    g_test_add_func ("/gui-flows/revoked-keyring-lookup", test_revoked_keyring_lookup);
+    g_test_add_data_func ("/gui-flows/revoked-keyring-lookup", NULL, test_revoked_keyring_lookup);
+#ifdef IS_FLATPAK
+    g_test_add_data_func ("/gui-flows/secret-portal-cancelled", GINT_TO_POINTER (1), test_revoked_keyring_lookup);
+#endif
     g_test_add_func ("/gui-flows/hotp-and-clipboard", test_hotp_and_clipboard);
     g_test_add_func ("/gui-flows/quarantine-review-delete", test_quarantine_review_can_delete_preserved_token);
     g_test_add_func ("/gui-flows/quarantine-review-repair", test_quarantine_review_repairs_and_validates_token);

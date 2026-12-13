@@ -304,9 +304,15 @@ application_disable_secret_service_runtime (OTPClientApplication *self,
     otpclient_application_set_use_secret_service (self, FALSE);
 
     g_autofree gchar *body = g_strdup_printf (
+#ifdef IS_FLATPAK
+        _("OTPClient disabled saved passwords because the desktop Secret portal "
+          "was unavailable or access was denied. You can still enter the database "
+          "password manually. Re-enable Secret Service in Settings to try again.\n\n%s"),
+#else
         _("OTPClient's system-keyring integration was disabled because the keyring "
           "rejected the request. Re-enable it in Settings once your keyring is available."
           "\n\nError: %s"),
+#endif
         libsecret_err_msg != NULL ? libsecret_err_msg : _("unknown error"));
 
     gui_misc_send_notification (G_APPLICATION (self),
@@ -1229,6 +1235,10 @@ on_secret_lookup_done (GObject      *source,
             lock_app_present_unlock_dialog (self);
         return;
     }
+#ifndef IS_FLATPAK
+    /* In Flatpak cancelling the portal prompt also returns CANCELLED. The
+     * app's own cancellations were handled above. A portal refusal must fall
+     * through to manual unlock and must not trigger another store prompt. */
     if (g_error_matches (err, G_IO_ERROR, G_IO_ERROR_CANCELLED))
     {
         if (password != NULL)
@@ -1236,6 +1246,7 @@ on_secret_lookup_done (GObject      *source,
         g_clear_error (&err);
         return;
     }
+#endif
 
     if (password != NULL)
     {

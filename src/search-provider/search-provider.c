@@ -2226,6 +2226,7 @@ int
 main (int    argc,
       char **argv)
 {
+    otpclient_secret_init ();
     gboolean force_kde = FALSE, force_gnome = FALSE;
     for (int i = 1; i < argc; i++) {
         if (g_strcmp0 (argv[i], "--kde") == 0) force_kde = TRUE;

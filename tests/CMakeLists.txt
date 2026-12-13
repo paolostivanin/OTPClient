@@ -147,10 +147,13 @@ if(BUILD_GUI)
                 PkgConfig::ZBAR PkgConfig::PROTOC PkgConfig::LIBQRENCODE ZXCVBN::ZXCVBN ${COMMON_LIBS})
         otpclient_depend_on_test_schema(test_tray_session)
         if(ISOLATED_SESSION_READY AND TEST_XVFB)
-            foreach(scenario locked-auto-lock-off locked-auto-lock-on
+            set(TRAY_SCENARIOS locked-auto-lock-off locked-auto-lock-on
                     tray-loss-before-lock tray-return-before-unlock missing-tray unlocked-tray-loss
-                    startup-deadline initial-and-stale-state multiple-services query-owner-change
-                    explicit-activation cleanup)
+                    startup-deadline initial-and-stale-state explicit-activation cleanup)
+            if(NOT IS_FLATPAK)
+                list(APPEND TRAY_SCENARIOS multiple-services query-owner-change)
+            endif()
+            foreach(scenario IN LISTS TRAY_SCENARIOS)
                 add_test(NAME tray_session_${scenario} COMMAND ${Python3_EXECUTABLE}
                         ${PROJECT_SOURCE_DIR}/tests/isolated-session.py --gui $<TARGET_FILE:test_tray_session>
                         -p /tray-session/${scenario})

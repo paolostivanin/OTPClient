@@ -14,6 +14,19 @@
  * password on first launch (issue #448). */
 #define OTPCLIENT_SECRET_LEGACY_ATTR "main_pwd"
 
+void
+otpclient_secret_init (void)
+{
+#ifdef IS_FLATPAK
+    /* libsecret 0.21.8.2 only auto-selects the file backend for portal
+     * version 1. In a Flatpak it uses RetrieveSecret to encrypt the local
+     * collection. Never fall back to talking to the host Secret Service. */
+    g_setenv ("SECRET_BACKEND", "file", TRUE);
+    g_unsetenv ("SECRET_FILE_TEST_PASSWORD");
+    g_unsetenv ("SECRET_FILE_TEST_PATH");
+#endif
+}
+
 const SecretSchema *
 otpclient_get_schema (void)
 {

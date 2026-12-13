@@ -6,6 +6,7 @@
 #include "../common/file-size.h"
 #include "version.h"
 #include "../common/import-export.h"
+#include "../common/secret-schema.h"
 #include "../common/settings-import-export.h"
 #include "main.h"
 
@@ -39,6 +40,7 @@ gint
 main (gint    argc,
       gchar **argv)
 {
+    otpclient_secret_init ();
     bindtextdomain (GETTEXT_PACKAGE, LOCALE_DIR);
     bind_textdomain_codeset (GETTEXT_PACKAGE, "UTF-8");
     textdomain (GETTEXT_PACKAGE);
@@ -65,7 +67,7 @@ main (gint    argc,
                     { "type", 't', G_OPTION_FLAG_NONE, G_OPTION_ARG_STRING, NULL, type_msg, NULL },
                     { "file", 'f', G_OPTION_FLAG_NONE, G_OPTION_ARG_STRING, NULL, _("Token import file, or settings file to read or write."), NULL },
                     { "output-dir", 'o', G_OPTION_FLAG_NONE, G_OPTION_ARG_STRING, NULL, _("Directory for token exports"), NULL },
-                    { "password-file", 'p', G_OPTION_FLAG_NONE, G_OPTION_ARG_STRING, NULL, _("Read the database password from a file and bypass the keyring."), NULL },
+                    { "password-file", 'p', G_OPTION_FLAG_NONE, G_OPTION_ARG_STRING, NULL, _("Read the database password from a file and bypass saved passwords."), NULL },
                     { "export-settings", 0, G_OPTION_FLAG_NONE, G_OPTION_ARG_NONE, NULL, _("Export application settings as JSON."), NULL },
                     { "import-settings", 0, G_OPTION_FLAG_NONE, G_OPTION_ARG_NONE, NULL, _("Import application settings from a JSON file (requires --file)."), NULL },
                     { "output", 0, G_OPTION_FLAG_NONE, G_OPTION_ARG_STRING, NULL, _("Output format for --show, --list, --list-databases: table (default), json, csv."), "FORMAT" },

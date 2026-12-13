@@ -2,6 +2,9 @@
 
 #include <libsecret/secret.h>
 
+/* Call before starting any threads or using libsecret in each executable. */
+void otpclient_secret_init (void);
+
 const SecretSchema *otpclient_get_schema (void) G_GNUC_CONST;
 
 #define OTPCLIENT_SCHEMA  otpclient_get_schema ()

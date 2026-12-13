@@ -11,7 +11,7 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
-option(IS_FLATPAK "Use flatpak app's config folder to store the database" OFF)
+option(IS_FLATPAK "Use Flatpak storage and desktop portals" OFF)
 option(ENABLE_MINIMIZE_TO_TRAY "Enable minimize to tray feature" ON)
 option(BUILD_GUI "Build the GUI" ON)
 option(BUILD_CLI "Build the CLI" ON)

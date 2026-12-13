@@ -15,6 +15,34 @@ static gboolean hold_registration;
 static GDBusMethodInvocation *pending_registration;
 static guint shown_count;
 
+#ifdef IS_FLATPAK
+#define PORTAL "org.freedesktop.portal.Desktop"
+#define PORTAL_PATH "/org/freedesktop/portal/desktop"
+#define INHIBIT "org.freedesktop.portal.Inhibit"
+
+static gchar *session_path;
+static const gchar inhibit_xml[] =
+    "<node><interface name='" INHIBIT "'>"
+    "<method name='CreateMonitor'><arg type='s' direction='in'/>"
+    "<arg type='a{sv}' direction='in'/><arg type='o' direction='out'/></method>"
+    "<property name='version' type='u' access='read'/>"
+    "</interface></node>";
+static const gchar background_xml[] =
+    "<node><interface name='org.freedesktop.portal.Background'>"
+    "<method name='RequestBackground'><arg type='s' direction='in'/>"
+    "<arg type='a{sv}' direction='in'/><arg type='o' direction='out'/></method>"
+    "<property name='version' type='u' access='read'/>"
+    "</interface></node>";
+
+/* GTK reads portal properties synchronously during startup. */
+static gpointer
+serve_portal (gpointer data)
+{
+    g_main_loop_run (data);
+    return NULL;
+}
+#endif
+
 static struct {
     const gchar *name;
     const gchar *path;
@@ -70,6 +98,31 @@ method_call (GDBusConnection *connection, const gchar *sender, const gchar *path
              GDBusMethodInvocation *invocation, gpointer data)
 {
     (void) connection; (void) path; (void) parameters; (void) data;
+#ifdef IS_FLATPAK
+    if (g_str_equal (method, "CreateMonitor") || g_str_equal (method, "RequestBackground")) {
+        gboolean monitor = g_str_equal (method, "CreateMonitor");
+        g_autoptr (GVariant) options = g_variant_get_child_value (parameters, 1);
+        const gchar *token;
+        g_assert_true (g_variant_lookup (options, monitor ? "session_handle_token" : "handle_token",
+                                         "&s", &token));
+        g_autofree gchar *owner = g_strdup (sender + 1);
+        g_strdelimit (owner, ".", '_');
+        g_autofree gchar *request = g_strdup_printf (PORTAL_PATH "/request/%s/%s", owner, token);
+        if (monitor) {
+            gchar *session = g_strdup_printf (PORTAL_PATH "/session/%s/%s", owner, token);
+            g_atomic_pointer_set (&session_path, session);
+        } else {
+            GVariantBuilder results;
+            g_variant_builder_init (&results, G_VARIANT_TYPE_VARDICT);
+            g_variant_builder_add (&results, "{sv}", "background", g_variant_new_boolean (TRUE));
+            g_assert_true (g_dbus_connection_emit_signal (bus, sender, request,
+                "org.freedesktop.portal.Request", "Response",
+                g_variant_new ("(ua{sv})", 0u, &results), NULL));
+        }
+        g_dbus_method_invocation_return_value (invocation, g_variant_new ("(o)", request));
+        return;
+    }
+#endif
     if (g_str_equal (method, "GetActive")) {
         for (guint i = 0; i < G_N_ELEMENTS (screens); i++) {
             if (!g_str_equal (interface, screens[i].name))
@@ -102,6 +155,10 @@ get_property (GDBusConnection *connection, const gchar *sender, const gchar *pat
               const gchar *interface, const gchar *property, GError **error, gpointer data)
 {
     (void) connection; (void) sender; (void) path; (void) interface; (void) error; (void) data;
+#ifdef IS_FLATPAK
+    if (g_str_equal (property, "version"))
+        return g_variant_new_uint32 (3);
+#endif
     g_assert_cmpstr (property, ==, "IsStatusNotifierHostRegistered");
     return g_variant_new_boolean (TRUE);
 }
@@ -136,8 +193,22 @@ emit_screen_signal (guint index, GVariant *parameters)
 static void
 set_screen_active (gboolean active)
 {
+#ifdef IS_FLATPAK
+    const gchar *session = g_atomic_pointer_get (&session_path);
+    g_assert_nonnull (session);
+    GVariantBuilder state;
+    g_variant_builder_init (&state, G_VARIANT_TYPE_VARDICT);
+    g_variant_builder_add (&state, "{sv}", "screensaver-active", g_variant_new_boolean (active));
+    g_variant_builder_add (&state, "{sv}", "session-state", g_variant_new_uint32 (1));
+    const gchar *destination = g_dbus_connection_get_unique_name (
+        g_application_get_dbus_connection (G_APPLICATION (app)));
+    g_assert_true (g_dbus_connection_emit_signal (bus, destination, PORTAL_PATH,
+        INHIBIT, "StateChanged", g_variant_new ("(oa{sv})", session, &state), NULL));
+    iterate_for (100);
+#else
     screens[0].active = active;
     emit_screen_signal (0, g_variant_new ("(b)", active));
+#endif
 }
 
 static void
@@ -269,6 +340,22 @@ test_startup_deadline (void)
     g_assert_cmpuint (shown_count, ==, 1);
 }
 
+#ifdef IS_FLATPAK
+static void
+test_initial_and_stale_state (void)
+{
+    enable_and_hide ();
+    /* A direct screensaver service on the bus must have no effect. */
+    emit_screen_signal (0, g_variant_new ("(b)", TRUE));
+    g_assert_false (lock_app_get_session_locked (app));
+    lock_app_cleanup (app);
+    set_screen_active (TRUE);
+    lock_app_init_dbus_watchers (app);
+    g_assert_true (lock_app_get_session_locked (app));
+    set_screen_active (FALSE);
+    g_assert_false (lock_app_get_session_locked (app));
+}
+#else
 static void
 wait_for_query (guint index)
 {
@@ -370,6 +457,7 @@ test_query_owner_change (void)
     emit_screen_signal (1, g_variant_new ("(b)", TRUE));
     g_assert_true (lock_app_get_session_locked (app));
 }
+#endif
 
 static void
 activation_done (GObject *source, GAsyncResult *result, gpointer data)
@@ -412,6 +500,13 @@ test_cleanup (void)
     enable_and_hide ();
     set_name ("org.kde.StatusNotifierWatcher", FALSE);
     iterate_for (100);
+#ifdef IS_FLATPAK
+    otpclient_tray_cleanup (app);
+    lock_app_cleanup (app);
+    set_screen_active (TRUE);
+    set_screen_active (FALSE);
+    lock_app_init_dbus_watchers (app);
+#else
     screens[1].hold_reply = TRUE;
     set_name (screens[1].name, TRUE);
     wait_for_query (1);
@@ -421,6 +516,7 @@ test_cleanup (void)
     set_name (screens[1].name, FALSE);
     lock_app_init_dbus_watchers (app);
     finish_query (1, TRUE);
+#endif
     g_assert_false (lock_app_get_session_locked (app));
     iterate_for (4300);
     g_assert_cmpuint (shown_count, ==, 0);
@@ -429,6 +525,9 @@ test_cleanup (void)
 int
 main (int argc, char **argv)
 {
+#ifdef IS_FLATPAK
+    g_setenv ("GDK_DEBUG", "portals", TRUE);
+#endif
     g_test_init (&argc, &argv, NULL);
     gint32 memory = 0;
     set_memlock_value (&memory);
@@ -447,6 +546,16 @@ main (int argc, char **argv)
     }
     set_name ("org.kde.StatusNotifierWatcher", TRUE);
     set_name ("org.gnome.ScreenSaver", TRUE);
+#ifdef IS_FLATPAK
+    g_autoptr (GMainContext) context = g_main_context_new ();
+    g_autoptr (GMainLoop) loop = g_main_loop_new (context, FALSE);
+    g_main_context_push_thread_default (context);
+    guint portal_id = export_object (PORTAL_PATH, inhibit_xml);
+    guint background_id = export_object (PORTAL_PATH, background_xml);
+    g_main_context_pop_thread_default (context);
+    GThread *server = g_thread_new ("inhibit", serve_portal, loop);
+    set_name (PORTAL, TRUE);
+#endif
     g_autoptr (GSettings) settings = g_settings_new ("com.github.paolostivanin.OTPClient");
     g_settings_set_string (settings, "last-seen-version", PROJECT_VER);
     app = otpclient_application_new ();
@@ -465,8 +574,10 @@ main (int argc, char **argv)
     g_test_add_func ("/tray-session/unlocked-tray-loss", test_unlocked_tray_loss);
     g_test_add_func ("/tray-session/startup-deadline", test_startup_deadline);
     g_test_add_func ("/tray-session/initial-and-stale-state", test_initial_and_stale_state);
+#ifndef IS_FLATPAK
     g_test_add_func ("/tray-session/multiple-services", test_multiple_services);
     g_test_add_func ("/tray-session/query-owner-change", test_query_owner_change);
+#endif
     g_test_add_func ("/tray-session/explicit-activation", test_explicit_activation);
     g_test_add_func ("/tray-session/cleanup", test_cleanup);
     int result = g_test_run ();
@@ -474,6 +585,13 @@ main (int argc, char **argv)
     lock_app_cleanup (app);
     gtk_window_destroy (window);
     g_object_unref (app);
+#ifdef IS_FLATPAK
+    g_dbus_connection_unregister_object (bus, portal_id);
+    g_dbus_connection_unregister_object (bus, background_id);
+    g_main_loop_quit (loop);
+    g_thread_join (server);
+    g_free (session_path);
+#endif
     g_dbus_connection_unregister_object (bus, watcher_id);
     for (guint i = 0; i < G_N_ELEMENTS (screens); i++) {
         if (screens[i].pending != NULL) {

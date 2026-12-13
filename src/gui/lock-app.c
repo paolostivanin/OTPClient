@@ -6,6 +6,7 @@
 #include "db-common.h"
 #include "tray.h"
 
+#ifndef IS_FLATPAK
 static const struct {
     const gchar *name;
     const gchar *path;
@@ -26,27 +27,32 @@ typedef struct
 
 typedef struct
 {
-    OTPClientApplication *app;
-    GDBusConnection *session_bus;
-    GDBusConnection *system_bus;
-    ScreensaverState screensavers[G_N_ELEMENTS (screensavers)];
-    GCancellable *session_cancellable;
-    guint unity_sub_id;
-    gboolean session_locked;
-    guint sleep_sub_id;
-    guint inactivity_timer_id;
-    gint64 last_user_activity;
-} LockData;
-
-static LockData *lock_data = NULL;
-
-typedef struct
-{
     guint index;
     guint64 revision;
     /* Also identifies this LockData lifetime, even after cleanup and re-init. */
     GCancellable *cancellable;
 } ScreensaverQuery;
+#endif
+
+typedef struct
+{
+    OTPClientApplication *app;
+#ifdef IS_FLATPAK
+    gulong screensaver_handler;
+#else
+    GDBusConnection *session_bus;
+    GDBusConnection *system_bus;
+    ScreensaverState screensavers[G_N_ELEMENTS (screensavers)];
+    GCancellable *session_cancellable;
+    guint unity_sub_id;
+    guint sleep_sub_id;
+#endif
+    gboolean session_locked;
+    guint inactivity_timer_id;
+    gint64 last_user_activity;
+} LockData;
+
+static LockData *lock_data = NULL;
 
 static gboolean on_unlock_password (const gchar  *current_password,
                                     const gchar  *password,
@@ -222,14 +228,11 @@ lock_app_get_session_locked (OTPClientApplication *app)
     return lock_data != NULL && lock_data->app == app && lock_data->session_locked;
 }
 
+/* Tray recovery needs both edges even when database Auto-Lock is off (#473).
+ * A desktop unlock must never unlock the database. */
 static void
-screensaver_set_active (guint index, gboolean active)
+update_session_lock (gboolean locked, gboolean lock_requested)
 {
-    lock_data->screensavers[index].active = active;
-    gboolean locked = FALSE;
-    for (guint i = 0; i < G_N_ELEMENTS (screensavers); i++)
-        locked |= lock_data->screensavers[i].active;
-
     if (lock_data->session_locked != locked) {
         lock_data->session_locked = locked;
 #ifdef ENABLE_MINIMIZE_TO_TRAY
@@ -237,9 +240,29 @@ screensaver_set_active (guint index, gboolean active)
 #endif
     }
 
-    /* Track the desktop even when database Auto-Lock is disabled (#473). */
-    if (active && otpclient_application_get_auto_lock (lock_data->app))
+    if (lock_requested && otpclient_application_get_auto_lock (lock_data->app))
         lock_app_lock (lock_data->app);
+}
+
+#ifdef IS_FLATPAK
+static void
+on_screensaver_notify (OTPClientApplication *app,
+                       GParamSpec           *pspec G_GNUC_UNUSED,
+                       gpointer              data G_GNUC_UNUSED)
+{
+    gboolean active = FALSE;
+    g_object_get (app, "screensaver-active", &active, NULL);
+    update_session_lock (active, active);
+}
+#else
+static void
+screensaver_set_active (guint index, gboolean active)
+{
+    lock_data->screensavers[index].active = active;
+    gboolean locked = FALSE;
+    for (guint i = 0; i < G_N_ELEMENTS (screensavers); i++)
+        locked |= lock_data->screensavers[i].active;
+    update_session_lock (locked, active);
 }
 
 static void
@@ -349,9 +372,6 @@ on_screensaver_signal (GDBusConnection *connection,
         lock_app_lock (app);
 }
 
-/* Only reachable off the system bus, which the sandbox does not have; see the
- * comment in lock_app_init_dbus_watchers. */
-#ifndef IS_FLATPAK
 static void
 on_prepare_for_sleep (GDBusConnection *connection,
                       const gchar     *sender_name,
@@ -410,6 +430,13 @@ lock_app_init_dbus_watchers (OTPClientApplication *app)
     lock_data = g_new0 (LockData, 1);
     lock_data->app = app;
     lock_data->last_user_activity = g_get_monotonic_time ();
+#ifdef IS_FLATPAK
+    /* GTK monitors the Inhibit portal from its startup handler. It may have
+     * received the initial state before we connected. No logind in Flatpak. */
+    lock_data->screensaver_handler = g_signal_connect (
+        app, "notify::screensaver-active", G_CALLBACK (on_screensaver_notify), NULL);
+    on_screensaver_notify (app, NULL, NULL);
+#else
     lock_data->session_cancellable = g_cancellable_new ();
 
     lock_data->session_bus = g_application_get_dbus_connection (G_APPLICATION (app));
@@ -426,23 +453,6 @@ lock_app_init_dbus_watchers (OTPClientApplication *app)
             on_screensaver_signal, app, NULL);
     }
 
-    /* Lock on suspend needs the system bus, which a Flatpak sandbox does not
-     * have. flatpak_run_add_system_dbus_args() binds /run/dbus/system_bus_socket
-     * only for unrestricted apps or when the app declares a system-bus policy,
-     * and flatpak_context_get_needs_system_bus_proxy() is literally
-     * "g_hash_table_size (context->system_bus_policy) > 0". So without a
-     * --system-talk-name there is no socket at all, not merely a policy that
-     * rejects us: /run/dbus does not exist and g_bus_get_sync fails with "No
-     * such file or directory".
-     *
-     * --system-talk-name=org.freedesktop.login1 is a hard flatpak-builder-lint
-     * error, so this cannot be granted. Do not attempt the connection there:
-     * it only produced a warning on every launch that no user could act on.
-     * The four session screensaver watchers above are all reachable inside the
-     * sandbox and cover the common case, someone walking away from the machine. */
-#ifdef IS_FLATPAK
-    g_debug ("Skipping suspend watch: the sandbox has no system bus");
-#else
     GError *bus_error = NULL;
     lock_data->system_bus = g_bus_get_sync (G_BUS_TYPE_SYSTEM, NULL, &bus_error);
     if (lock_data->system_bus != NULL) {
@@ -472,11 +482,12 @@ lock_app_init_dbus_watchers (OTPClientApplication *app)
 void
 lock_app_cleanup (OTPClientApplication *app)
 {
-    (void) app;
-
-    if (lock_data == NULL)
+    if (lock_data == NULL || lock_data->app != app)
         return;
 
+#ifdef IS_FLATPAK
+    g_clear_signal_handler (&lock_data->screensaver_handler, app);
+#else
     g_cancellable_cancel (lock_data->session_cancellable);
     for (guint i = 0; i < G_N_ELEMENTS (screensavers); i++) {
         ScreensaverState *state = &lock_data->screensavers[i];
@@ -493,6 +504,7 @@ lock_app_cleanup (OTPClientApplication *app)
         g_dbus_connection_signal_unsubscribe (lock_data->system_bus,
                                               lock_data->sleep_sub_id);
     g_clear_object (&lock_data->system_bus);
+#endif
 
     if (lock_data->inactivity_timer_id != 0)
     {

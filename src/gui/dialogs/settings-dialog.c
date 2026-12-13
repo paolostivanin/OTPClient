@@ -158,9 +158,15 @@ present_secret_service_unavailable_dialog (SettingsDialog *self,
                                             const gchar    *err_msg)
 {
     g_autofree gchar *body = g_strdup_printf (
+#ifdef IS_FLATPAK
+        _("OTPClient could not use the desktop Secret portal. Saved passwords "
+          "remain disabled. Check that the portal and your keyring are available, "
+          "then try again.\n\n%s"),
+#else
         _("OTPClient could not access your system keyring (KWallet, GNOME Keyring, etc.). "
           "The setting has been left disabled. Enable your keyring in the system settings, "
           "then try again.\n\nError: %s"),
+#endif
         err_msg != NULL ? err_msg : _("unknown error"));
 
     AdwAlertDialog *alert = ADW_ALERT_DIALOG (
@@ -805,6 +811,10 @@ settings_dialog_new (OTPClientApplication *app)
 
     self->auto_lock_switch = adw_switch_row_new ();
     adw_preferences_row_set_title (ADW_PREFERENCES_ROW (self->auto_lock_switch), _("Auto-Lock"));
+#ifdef IS_FLATPAK
+    adw_action_row_set_subtitle (ADW_ACTION_ROW (self->auto_lock_switch),
+                                  _("Lock after inactivity and when the desktop portal reports a screen lock"));
+#endif
     adw_switch_row_set_active (ADW_SWITCH_ROW (self->auto_lock_switch),
                                otpclient_application_get_auto_lock (app));
     g_signal_connect (self->auto_lock_switch, "notify::active",
@@ -888,8 +898,13 @@ settings_dialog_new (OTPClientApplication *app)
     self->secret_service_switch = adw_switch_row_new ();
     adw_preferences_row_set_title (ADW_PREFERENCES_ROW (self->secret_service_switch),
                                     _("Use Secret Service"));
+#ifdef IS_FLATPAK
+    adw_action_row_set_subtitle (ADW_ACTION_ROW (self->secret_service_switch),
+                                  _("Save passwords in an encrypted file protected by the desktop Secret portal. Enables automatic unlock and search across databases"));
+#else
     adw_action_row_set_subtitle (ADW_ACTION_ROW (self->secret_service_switch),
                                   _("Store the database password in the system keyring so the app unlocks automatically after login. Also enables searching across all databases at once"));
+#endif
     adw_switch_row_set_active (ADW_SWITCH_ROW (self->secret_service_switch),
                                otpclient_application_get_use_secret_service (app));
     g_signal_connect (self->secret_service_switch, "notify::active",
