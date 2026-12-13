@@ -38,7 +38,7 @@ For release-specific instructions, read the README at that release's tag.
 - Import and export for Aegis, AuthenticatorPro, 2FAS, and FreeOTPPlus;
   Google Authenticator migration QR import.
 - Import previews, duplicate detection, and review and repair of invalid tokens.
-- Configurable automatic locking, clipboard clearing, and optional system-keyring integration.
+- Configurable automatic locking, clipboard clearing, and optional password storage.
 - CLI with table, JSON, and CSV output; GNOME Shell and KDE Plasma desktop search.
 
 ## Installation
@@ -52,6 +52,17 @@ With the Flathub remote already configured:
 flatpak install flathub com.github.paolostivanin.OTPClient
 flatpak run com.github.paolostivanin.OTPClient
 ```
+
+**Before upgrading the Flatpak from 5.4.0 or earlier**, make sure you know
+each database password. Starting with 5.5.0, OTPClient uses the desktop
+Secret portal and cannot read or remove passwords saved in the host keyring.
+To save them again, leave **Use Secret Service** enabled and unlock each
+database manually once. Your database files and passwords stay the same.
+
+Webcam scanning asks the desktop Camera portal for access. If the desktop
+cannot grant it, import the QR code from a file or the clipboard. Screen-lock
+detection depends on the desktop's Inhibit portal. The inactivity timer
+still works when Auto-Lock is enabled.
 
 ### Distribution packages
 
@@ -188,7 +199,7 @@ replace `otpclient-cli` with
 | `--output={table,json,csv}` | Format `--show`, `--list`, or `--list-databases` output. |
 | `--import`, `--export`, `--type` | Import or export a migration backup; `--list-types` lists format identifiers. |
 | `--file`, `--output-dir` | Read a token import or read/write settings with `--file`. Token exports use `--output-dir`, which must be accessible to the application, including under Flatpak. |
-| `--password-file` | Read the database password from a regular file with permissions `0600` or stricter. Symlinks are rejected. An explicit password file bypasses the keyring. |
+| `--password-file` | Read the database password from a regular file with permissions `0600` or stricter. Symlinks are rejected. This bypasses saved passwords and leaves them unchanged. |
 | `--export-settings`, `--import-settings` | Back up or restore GSettings preferences as JSON. |
 
 Bash, zsh, and fish completions are installed with the CLI. See
@@ -213,7 +224,7 @@ Configure these optional features in **Settings → Integration**:
 
 `otpclient-search-provider` is a separate D-Bus daemon for **GNOME Shell Activities
 Search** and **KDE Plasma 6 KRunner**. Enable Secret Service integration and save
-the database password in your keyring to use it. The provider must also be
+the database password to use it. The provider must also be
 enabled with a nonempty trigger keyword (default: `otp`).
 
 Type the keyword followed by a query, such as `otp github`. Selecting a result
@@ -238,8 +249,9 @@ key from your password; defaults are 4 iterations, 128 MiB memory, and paralleli
 JSON and cached keys, with cleanup on locking subject to ongoing operations.
 
 GUI clipboard clearing defaults to 30 seconds and also runs on lock and exit
-while OTPClient still owns the clipboard. Optional keyring integration stores
-the database password through the OS Secret Service.
+while OTPClient still owns the clipboard. Native builds can save passwords in
+the system keyring. Flatpak uses an encrypted file protected by the Secret
+portal. If the portal is unavailable you can still unlock manually.
 
 See [SECURITY.md](SECURITY.md) for the full security model, limitations, supported
 versions, and [private vulnerability reporting](SECURITY.md#reporting-a-vulnerability).
@@ -253,7 +265,7 @@ Make or Ninja, and the development packages for these libraries:
 
 | Name                                                | Min Version |
 |-----------------------------------------------------|-------------|
-| GTK                                                 | 4.10.0      |
+| GTK                                                 | 4.12.0      |
 | libadwaita                                          | 1.5.0       |
 | gdk-pixbuf                                           | -           |
 | GLib                                                | 2.74.0      |
@@ -261,15 +273,25 @@ Make or Ninja, and the development packages for these libraries:
 | jansson                                             | 2.13        |
 | libgcrypt                                           | 1.10.1      |
 | [libcotp](https://github.com/paolostivanin/libcotp) | 4.0.0       |
-| zbar                                                | 0.20        |
+| [ZXing-C++](https://github.com/zxing-cpp/zxing-cpp) with C API | 3.0.0 |
+| GStreamer (app and video)                           | 1.10        |
 | protobuf-c                                          | 1.3.0       |
 | uuid                                                | 2.30        |
 | libsecret                                           | 0.20        |
-| qrencode                                            | 4.0.0       |
 | [zxcvbn-c](https://github.com/tsyrogit/zxcvbn-c)    | 2.5         |
 
-GTK, libadwaita, gdk-pixbuf, zbar, protobuf-c, and qrencode are only required
-when `BUILD_GUI=ON`. zxcvbn-c, which rates new passwords, is required by the GUI,
+GTK, libadwaita, gdk-pixbuf, ZXing, GStreamer and protobuf-c are required
+only when `BUILD_GUI=ON`. ZXing needs its C API (`ZXing/ZXingC.h`) and both
+QR reading and writing enabled. If your distribution lacks these, see the
+[CI setup](.ci/install_deps.sh). It uses the official ZXing release archive,
+which includes the Zint writer sources.
+
+Webcam capture needs GStreamer's base and good plugins at runtime
+(`decodebin`, `videoconvert`, `appsink`, `jpegdec` and native `v4l2src`).
+Flatpak uses `pipewiresrc` with the portal's file descriptor. Its build also
+requires `gio-unix-2.0` and libsecret with file backend support.
+
+zxcvbn-c, which rates new passwords, is required by the GUI,
 the CLI, and the tests, but not by the search provider. It ships no pkg-config
 file, so CMake looks for `zxcvbn.h` and `libzxcvbn` directly.
 
@@ -317,7 +339,7 @@ The GUI, CLI, search provider, and tests are enabled by default. Pass
 | `BUILD_CLI`                | `ON`    | Build the command-line interface (`otpclient-cli`) and completions   |
 | `BUILD_SEARCH_PROVIDER`    | `ON`    | Build the GNOME Shell / KRunner D-Bus daemon                         |
 | `BUILD_TESTING`            | `ON`    | Build tests and register available CTest checks                    |
-| `IS_FLATPAK`               | `OFF`   | Use the flatpak app's config folder for the database                 |
+| `IS_FLATPAK`               | `OFF`   | Use Flatpak storage and desktop portals for lock state, passwords and camera access |
 | `POST_INSTALL_CACHES`      | `ON`    | Refresh schema/icon caches on direct installs (skipped with DESTDIR) |
 | `ENABLE_MINIMIZE_TO_TRAY`  | `ON`    | Offer minimize-to-tray in the GUI (needs a StatusNotifierWatcher)    |
 | `SANITIZE`                 | `OFF`   | Build with AddressSanitizer + UndefinedBehaviorSanitizer             |

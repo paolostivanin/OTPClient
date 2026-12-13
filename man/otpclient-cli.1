@@ -56,6 +56,13 @@ passwords, list the contents of a database, import or export tokens in any
 of the supported formats, and back up or restore application settings.
 The on-disk database format is identical to the one used by the GUI and is
 encrypted with AES-256-GCM using an Argon2id-derived key.
+.PP
+The CLI and GUI share saved database passwords. Starting with 5.5.0, the
+Flatpak uses an encrypted file protected by the desktop Secret portal.
+If you previously saved passwords in the system keyring, unlock each database
+once in the Flatpak GUI with
+.I "Use Secret Service"
+enabled to save them again.
 .SH OPTIONS
 .SS Actions
 Exactly one action must be supplied on each invocation.
@@ -159,11 +166,11 @@ A destination error aborts the export.
 .BR \-p ", " \-\-password-file " " \fIPATH\fR
 Read the database password from the first line of
 .I PATH
-in place of keyring access or prompting on stdin. This covers the password of
+in place of using a saved password or prompting on stdin. This covers the password of
 a database being created by
 .BR \-\-import ;
 the password of an encrypted file being imported or exported is still read
-from stdin. The keyring is neither read nor updated. The file must be a
+from stdin. This option leaves saved passwords unchanged. The file must be a
 regular file (not a symlink) with mode
 .B 0600
 or stricter.

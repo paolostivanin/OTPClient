@@ -103,44 +103,37 @@ static const PageInfo welcome_pages[] = {
 /* --- What's New pages (upgrade) --- */
 
 static const PageInfo whats_new_pages[] = {
+#ifdef IS_FLATPAK
     {
         "security-high-symbolic",
-        N_("Password Strength and Generation"),
-        N_("The dialogs for creating a database, changing its password, "
-           "and making an encrypted export show password strength as you type. "
-           "Use Generate Strong Password to fill in a new password. Save it "
-           "somewhere you can retrieve it before you close the dialog.")
+        N_("Saved Passwords in Flatpak"),
+        N_("OTPClient now uses the desktop Secret portal. Passwords saved "
+           "in the system keyring are still there, but this Flatpak can no "
+           "longer read them.\n\n"
+           "To save each password again, leave “Use Secret Service” "
+           "enabled and unlock each database once with its existing password.")
     },
+#endif
     {
-        "document-save-symbolic",
-        N_("Safer Database and Backup Writes"),
-        N_("Choose an unused filename when creating a database. Your open "
-           "database stays available if opening or creating another one fails.\n\n"
-           "Backups and exports replace an existing file after the write "
-           "succeeds. Changing the database password or key derivation "
-           "settings also protects the managed backup with the new settings.")
+        "camera-web-symbolic",
+        N_("Scanning QR Codes"),
+        N_("The new scanner can read QR codes held at an angle to your "
+           "webcam, including Google Authenticator transfer codes.\n\n"
+           "If you already have an image, use “Scan QR from File” or "
+           "“Scan QR from Clipboard”. Both work with transparent backgrounds.")
     },
+#ifdef IS_FLATPAK
     {
-        "folder-download-symbolic",
-        N_("Import and Restore"),
-        N_("You can restore a backup from Settings even when no database "
-           "is open. Restoring a .bak file asks where to save a copy and "
-           "opens the copy, so the backup itself stays untouched. The "
-           "import preview counts skipped Google migration "
-           "entries once, imports Google migration codes made by other apps "
-           "in full, and reports Aegis group memberships that could "
-           "not be kept. Use the eye button to reveal a seed when adding "
-           "a token manually.")
+        "preferences-system-symbolic",
+        N_("Camera Access and Screen Lock"),
+        N_("When you scan with a webcam, OTPClient now asks your desktop "
+           "for camera access. You can still scan from a file or the "
+           "clipboard without granting access.\n\n"
+           "Auto-Lock now relies on your desktop to report screen locks "
+           "through the Inhibit portal. If those reports are unavailable, "
+           "Auto-Lock still locks the database after inactivity.")
     },
-    {
-        "system-search-symbolic",
-        N_("Find the Right Token"),
-        N_("Desktop search results now show the issuer and database name. "
-           "On the command line, add --group to a show command to filter "
-           "results by group before generating codes. If you script the "
-           "CLI, check the release notes: some option combinations are "
-           "now refused.")
-    },
+#endif
 };
 
 static void
@@ -258,20 +251,19 @@ whats_new_dialog_new (gboolean is_welcome)
 
     self->back_button = gtk_button_new_with_label (_("Back"));
     gtk_widget_add_css_class (self->back_button, "pill");
-    gtk_widget_set_visible (self->back_button, FALSE);
     g_signal_connect (self->back_button, "clicked",
                       G_CALLBACK (on_back_clicked), self);
 
     /* Dot indicators */
     self->dot_box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_visible (self->dot_box, self->n_pages > 1);
     gtk_widget_set_valign (self->dot_box, GTK_ALIGN_CENTER);
     for (gint i = 0; i < self->n_pages; i++) {
         GtkWidget *dot = gtk_label_new ("\u2022");
-        gtk_widget_add_css_class (dot, i == 0 ? "accent" : "dim-label");
         gtk_box_append (GTK_BOX (self->dot_box), dot);
     }
 
-    self->next_button = gtk_button_new_with_label (_("Next"));
+    self->next_button = gtk_button_new ();
     gtk_widget_add_css_class (self->next_button, "suggested-action");
     gtk_widget_add_css_class (self->next_button, "pill");
     g_signal_connect (self->next_button, "clicked",
@@ -284,6 +276,7 @@ whats_new_dialog_new (gboolean is_welcome)
     adw_toolbar_view_set_content (ADW_TOOLBAR_VIEW (toolbar_view), self->stack);
     adw_toolbar_view_add_bottom_bar (ADW_TOOLBAR_VIEW (toolbar_view), nav_bar);
     adw_dialog_set_child (ADW_DIALOG (self), toolbar_view);
+    update_nav_state (self);
 
     return self;
 }

@@ -1,0 +1,107 @@
+Apply in the Flathub checkout when packaging OTPClient 5.5.0. Update the
+OTPClient archive URL and checksum in the same change. The 5.4.0 sources
+still require the old libraries and permissions. Keep the zxcvbn-c module
+from the 5.4.0 build fix.
+
+The libqrencode build workaround cmake-minimum-3.12.patch is obsolete
+after this change and can be removed from the Flathub checkout.
+
+--- a/com.github.paolostivanin.OTPClient.yaml
++++ b/com.github.paolostivanin.OTPClient.yaml
+@@ -7,8 +7,7 @@
+   - --share=ipc
+   - --socket=fallback-x11
+   - --socket=wayland
+-  - --device=all
+-  - --talk-name=org.freedesktop.secrets
++  - --device=dri
+   - --talk-name=org.gtk.vfs.*
+   - --filesystem=xdg-run/gvfsd
+ # Minimize to tray: find the watcher and register the item with it. No
+@@ -16,13 +15,6 @@
+ # which every sandboxed app would ask for anyway, since they are all pid 2;
+ # 5.1.8 registers under the unique connection name instead.
+   - --talk-name=org.kde.StatusNotifierWatcher
+-# Auto-lock on screen lock: ActiveChanged from whichever screensaver the
+-# desktop happens to run. Locking on suspend would need PrepareForSleep from
+-# org.freedesktop.login1, which the linter does not allow.
+-  - --talk-name=org.gnome.ScreenSaver
+-  - --talk-name=org.cinnamon.ScreenSaver
+-  - --talk-name=org.freedesktop.ScreenSaver
+-  - --talk-name=com.canonical.Unity
+ # Search provider: on Plasma, hand the copied OTP to Klipper rather than
+ # spawning wl-copy. There is no portal for Klipper, so this stays a direct
+ # call. The "code copied" notification goes through the notification portal
+@@ -86,54 +78,31 @@
+           project-id: 3716
+           url-template: https://github.com/protobuf-c/protobuf-c/archive/refs/tags/v$version.tar.gz
+
+-  - name: qrencode
++  - name: zxing-cpp
+     buildsystem: cmake-ninja
++    # Build only the QR reader and writer. The release includes the Zint sources.
+     config-opts:
+       - -DCMAKE_BUILD_TYPE=RelWithDebInfo
+-      - -DBUILD_SHARED_LIBS=TRUE
++      - -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON
++      - -DBUILD_SHARED_LIBS=ON
++      - -DZXING_C_API=ON
++      - -DZXING_WRITERS=ON
++      - -DZXING_USE_BUNDLED_ZINT=ON
++      - -DZXING_EXAMPLES=OFF
++      - -DZXING_ENABLE_1D=OFF
++      - -DZXING_ENABLE_AZTEC=OFF
++      - -DZXING_ENABLE_DATAMATRIX=OFF
++      - -DZXING_ENABLE_MAXICODE=OFF
++      - -DZXING_ENABLE_PDF417=OFF
++      - -DZXING_ENABLE_UNICODE=OFF
+     sources:
+       - type: archive
+-        url: https://github.com/fukuchi/libqrencode/archive/refs/tags/v4.1.1.tar.gz
+-        sha256: 5385bc1b8c2f20f3b91d258bf8ccc8cf62023935df2d2676b5b67049f31a049c
+-    # There is no anitya project called qrencode; it is libqrencode.
++        url: https://github.com/zxing-cpp/zxing-cpp/releases/download/v3.2.2/zxing-cpp-3.2.2.tar.gz
++        sha256: b862b3207e482f9259be0f9bde70c009e632969d0caf35807143c80153182dfb
+         x-checker-data:
+           type: anitya
+-          project-id: 12834
+-          url-template: https://github.com/fukuchi/libqrencode/archive/refs/tags/v$version.tar.gz
+-      - type: patch
+-        path: cmake-minimum-3.12.patch
+-
+-  - name: zbar
+-    # zbar 0.23.95 switched from Autotools to Meson.
+-    buildsystem: meson
+-    config-opts:
+-      - -Dlibrary_type=shared
+-      - -Dcodes=qrcode
+-      - -Dvideo=true
+-      - -Dqt=false
+-      - -Dgtk=no
+-      - -Dpython=no
+-      - -Djava=disabled
+-      - -Dgir=false
+-      - -Dimagemagick=disabled
+-      - -Ddbus=disabled
+-      - -Dxv=disabled
+-      - -Ddoc=false
+-      - -Dbuild_tests=false
+-  # Keep video support for OTPClient's webcam scanner. Only the standalone
+-  # zbarimg and zbarcam programs are unused; the app links libzbar directly.
+-    cleanup:
+-      - /bin
+-      - /share
+-    sources:
+-      - type: archive
+-        url: https://github.com/mchehab/zbar/archive/refs/tags/0.23.95.tar.gz
+-        sha256: 3bad3fe7b8764c6e2131cba91d40e22567a1365352914b62b55247b49124ed33
+-    # GitHub archives avoid the anti-bot challenge on linuxtv.org.
+-        x-checker-data:
+-          type: anitya
+-          project-id: 13689
+-          url-template: https://github.com/mchehab/zbar/archive/refs/tags/$version.tar.gz
++          project-id: 101246
++          url-template: https://github.com/zxing-cpp/zxing-cpp/releases/download/v$version/zxing-cpp-$version.tar.gz
+
+   - name: libcotp
+     buildsystem: cmake-ninja

@@ -32,7 +32,7 @@
       <li>import and export of encrypted/plain Authenticator Pro and 2FAS backups</li>
       <li>import and export of plain FreeOTP+ backups (key URI format)</li>
       <li>import of Google Authenticator migration QR codes (file, webcam, clipboard)</li>
-      <li>integration with the OS secret service provider via libsecret (opt-in)</li>
+      <li>optional password storage in the system keyring or, in Flatpak, an encrypted file protected by the desktop Secret portal</li>
       <li>local database encrypted with AES-256-GCM and Argon2id key derivation; plaintext lives only in libgcrypt secure memory while unlocked</li>
     </ul>
   </description>
@@ -95,6 +95,19 @@
   </content_rating>
 
   <releases>
+    <release version="5.5.0" date="2026-12-13">
+      <description>
+        <p>OTPClient 5.5.0 improves QR scanning and reduces the permissions the Flatpak needs. Existing databases open without conversion.</p>
+        <p>Before updating the Flatpak, make sure you know each database password. The new version cannot read passwords saved in the system keyring. To save them again, leave “Use Secret Service” enabled and unlock each database once with its existing password.</p>
+        <ul>
+          <li>The new QR scanner reads codes held at an angle to the webcam and supports images with transparent backgrounds from files and the clipboard. You can still scan Google Authenticator transfer codes and display QR codes for existing tokens.</li>
+          <li>Flatpak asks for webcam access through the Camera portal when you start a scan. If access is unavailable, you can import a QR image from a file or the clipboard.</li>
+          <li>In Flatpak, the app, CLI and desktop search share an encrypted password store protected by the Secret portal. Existing system keyring entries stay intact.</li>
+          <li>Flatpak uses the Inhibit portal to detect screen locks. On desktops that do not report them, Auto-Lock still works after inactivity.</li>
+          <li>Building the GUI now requires GTK 4.12 or newer, ZXing-C++ 3.0 or newer with its C API and QR reading and writing enabled, and GStreamer 1.10 or newer. These builds no longer use ZBar or libqrencode.</li>
+        </ul>
+      </description>
+    </release>
     <release version="5.4.0" date="2026-12-09">
       <description>
         <p>OTPClient 5.4.0 adds password strength feedback and a password generator, group filtering in the CLI, and safer database and backup handling. Building now requires zxcvbn-c 2.5 or newer. There is no on-disk format change; existing databases open unchanged.</p>

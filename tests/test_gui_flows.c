@@ -21,6 +21,7 @@
 #include "dialogs/import-dialog.h"
 #include "dialogs/export-dialog.h"
 #include "dialogs/sensitive-dialog.h"
+#include "dialogs/whats-new-dialog.h"
 #include "autostart.h"
 #include "version.h"
 #include "qrcode-parser.h"
@@ -2216,6 +2217,34 @@ click (GtkWidget *button)
 }
 
 static void
+test_upgrade_dialog (void)
+{
+    g_autoptr (GSettings) settings = gsettings_common_get_settings ();
+    g_settings_set_string (settings, "last-seen-version", "5.4.0");
+    otpclient_application_present_window (app);
+    settle ();
+    AdwDialog *dialog = top_dialog ();
+    g_assert_true (WHATS_NEW_IS_DIALOG (dialog));
+    g_autofree gchar *seen = g_settings_get_string (settings, "last-seen-version");
+    g_assert_cmpstr (seen, ==, PROJECT_VER);
+
+    /* A single-page release must offer Done immediately. */
+    GtkWidget *page = find_widget (GTK_WIDGET (dialog), ADW_TYPE_STATUS_PAGE, NULL);
+    g_assert_nonnull (page);
+    GtkStack *stack = GTK_STACK (gtk_widget_get_parent (page));
+    while (gtk_widget_get_next_sibling (page) != NULL) {
+        g_assert_true (gtk_stack_get_visible_child (stack) == page);
+        click (button_of (dialog, "Next"));
+        page = gtk_widget_get_next_sibling (page);
+    }
+    g_assert_true (gtk_stack_get_visible_child (stack) == page);
+    click (button_of (dialog, "Done"));
+    g_assert_null (top_dialog ());
+    otpclient_application_present_window (app);
+    g_assert_null (top_dialog ());
+}
+
+static void
 press_enter (GtkWidget *row)
 {
     g_assert_true (gtk_widget_grab_focus (row));
@@ -3482,6 +3511,7 @@ main (int argc, char **argv)
     g_object_set (gtk_settings_get_default (), "gtk-enable-animations", FALSE, NULL);
     win = OTPCLIENT_WINDOW (otpclient_application_get_window (app));
     otpclient_application_set_disable_notifications (app, TRUE);
+    g_test_add_func ("/gui-flows/upgrade-dialog", test_upgrade_dialog);
     g_test_add_func ("/gui-flows/database-picker-and-recovery", test_database_picker_preserves_active_database);
     g_test_add_data_func ("/gui-flows/revoked-keyring-lookup", NULL, test_revoked_keyring_lookup);
 #ifdef IS_FLATPAK

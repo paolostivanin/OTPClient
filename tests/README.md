@@ -62,10 +62,20 @@ serialised to a URI, and parsed back must keep all its fields intact).
 
 ## QR codes
 
-**`test_qrcode_parser`** scans QR codes generated in-memory at test time:
-valid textures, valid JPEG files (skipped if gdk-pixbuf in the CI image
-lacks the JPEG writer), images that contain no QR, corrupt image bytes,
-and oversized textures that should be refused before decoding.
+**`test_qrcode_parser`** checks the displayed QR code's quiet zone, URI
+round trips, colored and transparent textures, JPEG and PNG import, invalid
+data, and image bounds. Fixed matrices from the previous encoder test a
+tilted QR code with padded rows and rejection of an embedded NUL. Tests
+that require a missing image writer skip.
+
+**`test_webcam`** feeds synthetic frames into the same GStreamer pipeline
+used by the GUI. It checks raw video with padded rows, MJPEG, timeouts
+and cancellation without opening a device.
+
+With `-DIS_FLATPAK=ON`, **`test_portals`** uses a private session bus to
+check camera permission grants, denial, cancellation, invalid descriptors and
+a libsecret store/lookup/clear round trip through a mock Secret portal.
+The tray tests simulate GTK's Inhibit portal monitor in this build.
 
 ## Common helpers and validation
 
@@ -108,7 +118,9 @@ including failed writes and stale database snapshots; encrypted export password
 validation and round trips; partial-import diagnostics; per-database backup
 history; and actual CLI JSON/CSV output and import exit statuses.
 
-`test_gui_flows` exercises the real GTK application: selecting a row consumes no
+`test_gui_flows` checks that an upgrade opens What's New once and that the
+last page offers Done, including for a single-page release. It also exercises
+the real GTK application. Selecting a row consumes no
 HOTP, explicit generation persists before copying, switching to the CLI produces
 the next code, external clipboard changes cancel OTPClient's ownership, locking
 clears sensitive dialogs even when references remain, cross-database HOTP

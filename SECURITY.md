@@ -96,15 +96,21 @@ operations receive cancellation requests. Cleanup has these qualifications:
 - Background unlock, import, or export work may retain sensitive data until
   the worker completes. Cancellation does not interrupt every library call or
   undo an export that has already been written.
-- The separate desktop-search process has its own caches and keyring access;
-  locking the GUI does not revoke them.
+- Locking the GUI leaves the desktop search provider's caches and access
+  to saved passwords intact.
 
 Automatic locking is **off by default**. When enabled, the default inactivity
-timeout is five minutes. Desktop locking requires supported screensaver/session
-signals. Native builds also monitor logind's `PrepareForSleep` when available;
-Flatpak builds do not subscribe to this system-bus signal and rely on supported
-session signals and the inactivity timer. Automatic locking therefore depends
-on both the settings and desktop integration available.
+timeout is five minutes. Native builds monitor desktop screensaver signals and
+logind's `PrepareForSleep` when available. Flatpak uses GTK's
+`screensaver-active` state from the desktop Inhibit portal. It has no direct
+suspend notification. On desktops that do not report screen locks through
+the portal, only the inactivity timer applies. Unlocking the desktop never
+unlocks the database.
+
+Flatpak webcam scans request permission through the Camera portal and use
+the returned PipeWire connection. Closing the scan or locking the database
+cancels a pending permission request or capture. A denied request leaves
+file and clipboard import available.
 
 ### Process hardening
 
@@ -136,8 +142,15 @@ provider does not schedule automatic clipboard clearing.
 The provider requires Secret Service integration, a saved database password,
 an enabled provider, and a nonempty trigger keyword. Secret Service integration
 is off by default; the provider setting is on by default but does not grant
-access without these other requirements. Saving a password delegates its
-protection and access control to the system keyring.
+access without these other requirements. Native builds delegate password
+storage to the system keyring. In Flatpak, libsecret encrypts an app-local
+collection using a secret supplied by the desktop Secret portal. The GUI,
+CLI and search provider share that collection. Removing the app's data can
+remove saved passwords. Keep a separate copy of your database password.
+
+The sandbox cannot read or delete older host-keyring entries. To retire an
+old entry, verify that you can unlock the database manually before removing
+the entry with your desktop's keyring manager.
 
 The keyword filters queries; it is not authentication. Activation IDs are
 single-use random 128-bit capability tokens with a 30-second lifetime, bound
@@ -150,7 +163,7 @@ invalidate affected cached data. Derived keys, entries, and activation IDs are
 cleared after five minutes of provider inactivity. Changes to the provider's
 enabled state, keyword, Secret Service setting, or configured databases
 invalidate caches and pending delivery authorization. These caches and the
-provider's ability to retrieve passwords from the keyring are independent of
+provider's ability to retrieve saved passwords are independent of
 the GUI lock.
 
 Search previews display the token label, issuer, and database name when

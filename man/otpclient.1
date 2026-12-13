@@ -1,4 +1,4 @@
-.TH OTPCLIENT 1 "October 2026" "otpclient" "OTPClient Manual"
+.TH OTPCLIENT 1 "December 2026" "otpclient" "OTPClient Manual"
 .SH NAME
 otpclient \- GTK4 / libadwaita client for TOTP and HOTP one-time passwords
 .SH SYNOPSIS
@@ -40,21 +40,33 @@ Tokens that fail validation are kept aside and can be repaired or deleted from a
 review dialog.
 .IP \(bu 3
 Import and export Aegis (plain or encrypted), AuthPro (plain or encrypted),
-2FAS (plain or encrypted), FreeOTP+ (plain), and Google Authenticator QR
-codes (file or live capture). An import lists its tokens first, with exact
-duplicates unchecked, so only the ones you keep are added.
+2FAS (plain or encrypted), and FreeOTP+ (plain) backups.
+Import Google Authenticator transfer codes from QR images or a webcam.
+An import lists its tokens first, with exact duplicates unchecked, so only
+the ones you keep are added.
 .IP \(bu 3
-Add new tokens manually, by scanning a QR code from a file, or via the
-device camera.
+Add tokens manually or scan a QR code from a file, the clipboard or a webcam.
+Display a token's QR code to transfer it to another authenticator.
 .IP \(bu 3
-Auto-lock after a configurable inactivity timeout, on screensaver
-activation, or on demand.
+Lock on demand or enable Auto-Lock to lock after inactivity and on
+supported desktop lock events.
 .IP \(bu 3
-Optional integration with the system Secret Service for keyring-stored
-database passwords (also enables cross-database search).
+Save database passwords for automatic unlock and cross-database search.
+Enabling this option turns off Auto-Lock.
 .IP \(bu 3
 Optional GNOME Shell / KDE KRunner search provider that surfaces tokens
 in the system search results.
+.SH FLATPAK
+Starting with 5.5.0, the Flatpak stores saved passwords in an encrypted
+file protected by the desktop Secret portal. It cannot access passwords
+saved in the system keyring by earlier versions. To save them again,
+leave
+.I "Use Secret Service"
+enabled and unlock each database once with its existing password.
+.PP
+Webcam scans request access through the Camera portal. File and clipboard
+scans work without camera access. If the desktop does not report screen locks
+through the Inhibit portal, Auto-Lock still uses the inactivity timeout.
 .SH TOKEN ACTIONS
 Single-click and arrow keys select a token without generating or copying a code.
 Each row carries a button in the Action column, copy for TOTP and generate for

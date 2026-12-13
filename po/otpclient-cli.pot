@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: OTPClient\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-09 18:02+0100\n"
+"POT-Creation-Date: 2026-12-13 18:11+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -18,208 +18,208 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
 
-#: ../src/cli/main.c:47
+#: ../src/cli/main.c:49
 msgid ""
 "The import/export type for the database (to be used with --import/--export, "
 "mandatory). Must be either one of: "
 msgstr ""
 
-#: ../src/cli/main.c:53
+#: ../src/cli/main.c:55
 msgid ""
 "(optional) path to the database or name from --list-databases. Default value "
 "is taken from GSettings/otpclient.cfg"
 msgstr ""
 
-#: ../src/cli/main.c:54
+#: ../src/cli/main.c:56
 msgid "Show a token for a given account."
 msgstr ""
 
-#: ../src/cli/main.c:55
+#: ../src/cli/main.c:57
 msgid "Account name to match with --show"
 msgstr ""
 
-#: ../src/cli/main.c:56
+#: ../src/cli/main.c:58
 msgid "Issuer to match with --show"
 msgstr ""
 
-#: ../src/cli/main.c:57
+#: ../src/cli/main.c:59
 msgid "Restrict --show to tokens in this group."
 msgstr ""
 
-#: ../src/cli/main.c:58
+#: ../src/cli/main.c:60
 msgid "Use case-sensitive equality for the account, issuer and group"
 msgstr ""
 
-#: ../src/cli/main.c:59
+#: ../src/cli/main.c:61
 msgid "Show also next OTP (to be used with --show, optional)"
 msgstr ""
 
-#: ../src/cli/main.c:60
+#: ../src/cli/main.c:62
 msgid "List all accounts and issuers for a given database."
 msgstr ""
 
-#: ../src/cli/main.c:61
+#: ../src/cli/main.c:63
 msgid "List all known databases from the configuration."
 msgstr ""
 
-#: ../src/cli/main.c:62
+#: ../src/cli/main.c:64
 msgid "List supported import/export types."
 msgstr ""
 
-#: ../src/cli/main.c:63
+#: ../src/cli/main.c:65
 msgid "Import a database."
 msgstr ""
 
-#: ../src/cli/main.c:64
+#: ../src/cli/main.c:66
 msgid "Export a database."
 msgstr ""
 
-#: ../src/cli/main.c:66
+#: ../src/cli/main.c:68
 msgid "Token import file, or settings file to read or write."
 msgstr ""
 
-#: ../src/cli/main.c:67
+#: ../src/cli/main.c:69
 msgid "Directory for token exports"
 msgstr ""
 
-#: ../src/cli/main.c:68
-msgid "Read the database password from a file and bypass the keyring."
-msgstr ""
-
-#: ../src/cli/main.c:69
-msgid "Export application settings as JSON."
-msgstr ""
-
 #: ../src/cli/main.c:70
-msgid "Import application settings from a JSON file (requires --file)."
+msgid "Read the database password from a file and bypass saved passwords."
 msgstr ""
 
 #: ../src/cli/main.c:71
+msgid "Export application settings as JSON."
+msgstr ""
+
+#: ../src/cli/main.c:72
+msgid "Import application settings from a JSON file (requires --file)."
+msgstr ""
+
+#: ../src/cli/main.c:73
 msgid ""
 "Output format for --show, --list, --list-databases: table (default), json, "
 "csv."
 msgstr ""
 
-#: ../src/cli/main.c:72
+#: ../src/cli/main.c:74
 msgid "Show the program version."
 msgstr ""
 
-#: ../src/cli/main.c:77
+#: ../src/cli/main.c:79
 msgid ""
 "- Highly secure and easy to use OTP client that supports both TOTP and HOTP"
 msgstr ""
 
-#: ../src/cli/main.c:175 ../src/cli/main.c:208
+#: ../src/cli/main.c:177 ../src/cli/main.c:210
 #, c-format
 msgid "Error: %s\n"
 msgstr ""
 
-#: ../src/cli/main.c:182
+#: ../src/cli/main.c:184
 #, c-format
 msgid "Error writing file: %s\n"
 msgstr ""
 
-#: ../src/cli/main.c:188
+#: ../src/cli/main.c:190
 #, c-format
 msgid "Settings exported to: %s\n"
 msgstr ""
 
-#: ../src/cli/main.c:201
+#: ../src/cli/main.c:203
 #, c-format
 msgid "Error reading file: %s\n"
 msgstr ""
 
-#: ../src/cli/main.c:215
+#: ../src/cli/main.c:217
 msgid "Settings imported successfully.\n"
 msgstr ""
 
-#: ../src/cli/main.c:223
+#: ../src/cli/main.c:225
 msgid ""
 "Startup settings were imported but not applied yet; they take effect the "
 "next time the graphical app runs.\n"
 msgstr ""
 
-#: ../src/cli/main.c:232
+#: ../src/cli/main.c:234
 msgid ""
 "Couldn't get the memlock value, therefore secure memory cannot be allocated. "
 "Please have a look at the following page before re-running OTPClient:https://"
 "github.com/paolostivanin/OTPClient/wiki/Secure-Memory-Limitations"
 msgstr ""
 
-#: ../src/cli/main.c:241
+#: ../src/cli/main.c:243
 #, c-format
 msgid "Error while initializing GCrypt: %s\n"
 msgstr ""
 
-#: ../src/cli/main.c:293
+#: ../src/cli/main.c:295
 #, c-format
 msgid "Unknown --output value '%s'. Expected: table, json, csv.\n"
 msgstr ""
 
-#: ../src/cli/main.c:297
+#: ../src/cli/main.c:299
 msgid ""
 "The --output option only applies to --show, --list, or --list-databases.\n"
 msgstr ""
 
-#: ../src/cli/main.c:304
+#: ../src/cli/main.c:306
 msgid ""
 "Please provide one action (--show, --list, --list-databases, --import, --"
 "export, --export-settings, --import-settings, or --list-types).\n"
 msgstr ""
 
-#: ../src/cli/main.c:309
+#: ../src/cli/main.c:311
 msgid "Please provide only one action at a time.\n"
 msgstr ""
 
-#: ../src/cli/main.c:318
+#: ../src/cli/main.c:320
 msgid "Please provide at least the account or issuer option.\n"
 msgstr ""
 
-#: ../src/cli/main.c:329
+#: ../src/cli/main.c:331
 msgid ""
 "The account, issuer and group filters and matching options can only be used "
 "with --show.\n"
 msgstr ""
 
-#: ../src/cli/main.c:336
+#: ../src/cli/main.c:338
 msgid "Please provide a file to import settings from (--file).\n"
 msgstr ""
 
-#: ../src/cli/main.c:348
+#: ../src/cli/main.c:350
 msgid "Please provide an import type.\n"
 msgstr ""
 
-#: ../src/cli/main.c:352
+#: ../src/cli/main.c:354
 msgid "Please provide a valid import type (see --help).\n"
 msgstr ""
 
-#: ../src/cli/main.c:356
+#: ../src/cli/main.c:358
 msgid "Please provide a file to import.\n"
 msgstr ""
 
-#: ../src/cli/main.c:363
+#: ../src/cli/main.c:365
 msgid "Please provide an export type (see --help).\n"
 msgstr ""
 
-#: ../src/cli/main.c:367
+#: ../src/cli/main.c:369
 msgid "Please provide a valid export type.\n"
 msgstr ""
 
-#: ../src/cli/main.c:374
+#: ../src/cli/main.c:376
 msgid "The --type option can only be used with --import or --export.\n"
 msgstr ""
 
-#: ../src/cli/main.c:379
+#: ../src/cli/main.c:381
 msgid ""
 "The --file option can only be used with --import, --import-settings, or --"
 "export-settings.\n"
 msgstr ""
 
-#: ../src/cli/main.c:383
+#: ../src/cli/main.c:385
 msgid "The --output-dir option can only be used with --export.\n"
 msgstr ""
 
-#: ../src/cli/main.c:413
+#: ../src/cli/main.c:415
 #, c-format
 msgid "Supported types: %s\n"
 msgstr ""
