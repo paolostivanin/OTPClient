@@ -23,7 +23,7 @@
 #include "dialogs/sensitive-dialog.h"
 #include "autostart.h"
 #include "version.h"
-#include <qrencode.h>
+#include "qrcode-parser.h"
 #include "google-migration.pb-c.h"
 
 /* New password for the change-password flows. It has to rate above very
@@ -801,33 +801,6 @@ png_writer_works (void)
     return ok;
 }
 
-/* Render `payload` as a black on white QR code PNG at `path`. */
-static void
-write_qr_png (const gchar *payload, const gchar *path)
-{
-    QRcode *qrcode = QRcode_encodeString (payload, 0, QR_ECLEVEL_M, QR_MODE_8, 1);
-    g_assert_nonnull (qrcode);
-    const int scale = 6, border = 4;
-    const int size = (qrcode->width + border * 2) * scale;
-    GdkPixbuf *pixbuf = gdk_pixbuf_new (GDK_COLORSPACE_RGB, FALSE, 8, size, size);
-    gdk_pixbuf_fill (pixbuf, 0xffffffff);
-    guchar *pixels = gdk_pixbuf_get_pixels (pixbuf);
-    const int stride = gdk_pixbuf_get_rowstride (pixbuf);
-    for (int y = 0; y < qrcode->width; y++)
-        for (int x = 0; x < qrcode->width; x++) {
-            if ((qrcode->data[y * qrcode->width + x] & 0x1) == 0)
-                continue;
-            for (int yy = 0; yy < scale; yy++)
-                memset (pixels + (gsize) ((y + border) * scale + yy) * stride + (gsize) (x + border) * scale * 3,
-                        0, (gsize) scale * 3);
-        }
-    GError *err = NULL;
-    g_assert_true (gdk_pixbuf_save (pixbuf, path, "png", &err, NULL));
-    g_assert_no_error (err);
-    g_object_unref (pixbuf);
-    QRcode_free (qrcode);
-}
-
 /* A Google migration QR with one valid entry and one without a secret goes
  * through the import dialog's file path: the invalid entry is counted once,
  * not once by the decoder and again by the dialog. */
@@ -866,7 +839,9 @@ test_import_google_qr_counts_skipped_once (void)
     g_autofree gchar *escaped = g_uri_escape_string (base64, NULL, FALSE);
     g_autofree gchar *uri = g_strdup_printf ("otpauth-migration://offline?data=%s", escaped);
     g_autofree gchar *png = g_build_filename (fixture.dir, "migration.png", NULL);
-    write_qr_png (uri, png);
+    g_autoptr (GdkTexture) qr = qrcode_generate_texture (uri);
+    g_assert_nonnull (qr);
+    g_assert_true (gdk_texture_save_to_png (qr, png));
 
     ImportSummary summary = {0};
     ImportDialog *dialog = import_dialog_new (fixture.db, GTK_WIDGET (win),

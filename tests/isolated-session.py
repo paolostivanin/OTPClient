@@ -19,7 +19,7 @@ def main():
             XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root / "data"),
             XDG_CACHE_HOME=str(root / "cache"), XDG_RUNTIME_DIR=str(root / "runtime"),
             DBUS_SYSTEM_BUS_ADDRESS="unix:path=" + str(root / "no-system-bus"),
-            LC_ALL="C", TMPDIR=directory,
+            LC_ALL="C", TMPDIR=directory, OTPCLIENT_TEST_SESSION="1",
         )
         (root / "runtime").mkdir(mode=0o700)
         # No service directories: tests must never activate the host keyring,

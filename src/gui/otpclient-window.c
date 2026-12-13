@@ -4299,7 +4299,10 @@ on_webcam_scan_done (GObject      *source G_GNUC_UNUSED,
 {
     WindowAsyncContext *ctx = user_data;
     g_autoptr (OTPClientWindow) self = g_weak_ref_get (&ctx->window_ref);
-    if (self == NULL) {
+    /* A lock cancels the scan and clears its handle. A late reply must not
+     * close a new scan or release its cancellable after the next unlock. */
+    if (self == NULL || self->disposing ||
+        self->webcam_cancellable != g_task_get_cancellable (G_TASK (result))) {
         window_async_context_free (ctx);
         return;
     }
@@ -4309,7 +4312,7 @@ on_webcam_scan_done (GObject      *source G_GNUC_UNUSED,
 
     GError *err = NULL;
     g_autofree gchar *otpauth_uri = webcam_scan_qrcode_finish (result, &err);
-    if (g_error_matches (err, G_IO_ERROR, G_IO_ERROR_CANCELLED) || self->disposing) {
+    if (g_error_matches (err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
         g_clear_error (&err);
         window_async_context_free (ctx);
         return;

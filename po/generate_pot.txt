@@ -24,6 +24,7 @@ $ xgettext --from-code=UTF-8 --keyword=_ --keyword=N_ --keyword=ngettext:1,2 \
     ../src/gui/password-strength-widget.c \
     ../src/gui/qrcode-parser.c \
     ../src/gui/tray.c \
+    ../src/gui/webcam-portal.c \
     ../src/gui/webcam-scanner.c \
     ../src/gui/dialogs/db-info-dialog.c \
     ../src/gui/dialogs/edit-token-dialog.c \

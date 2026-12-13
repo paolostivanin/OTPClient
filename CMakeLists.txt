@@ -109,12 +109,29 @@ pkg_check_modules(UUID REQUIRED IMPORTED_TARGET uuid>=2.30.0)
 pkg_check_modules(LIBSECRET REQUIRED IMPORTED_TARGET libsecret-1>=0.20.0)
 
 if(BUILD_GUI)
-    pkg_check_modules(GTK4 REQUIRED IMPORTED_TARGET gtk4>=4.10.0)
+    pkg_check_modules(GTK4 REQUIRED IMPORTED_TARGET gtk4>=4.12.0)
     pkg_check_modules(ADWAITA REQUIRED IMPORTED_TARGET libadwaita-1>=1.5.0)
     pkg_check_modules(GDKPIXBUF REQUIRED IMPORTED_TARGET gdk-pixbuf-2.0)
-    pkg_check_modules(ZBAR REQUIRED IMPORTED_TARGET zbar>=0.20)
+    pkg_check_modules(ZXING REQUIRED IMPORTED_TARGET zxing>=3.0.0)
+    include(CheckCSourceCompiles)
+    set(CMAKE_REQUIRED_LIBRARIES PkgConfig::ZXING)
+    check_c_source_compiles([[
+        #include <ZXing/ZXingC.h>
+        #if !defined(ZXING_READERS) || !defined(ZXING_WRITERS) || !ZXING_ENABLE_QRCODE
+        #error QR reading and writing are required
+        #endif
+        int main(void) { return ZXing_Version() == 0; }
+    ]] HAVE_ZXING_QR_API)
+    unset(CMAKE_REQUIRED_LIBRARIES)
+    if(NOT HAVE_ZXING_QR_API)
+        message(FATAL_ERROR "ZXing-C++ must include the C API and QR reading and writing support")
+    endif()
     pkg_check_modules(PROTOC REQUIRED IMPORTED_TARGET libprotobuf-c>=1.3.0)
-    pkg_check_modules(LIBQRENCODE REQUIRED IMPORTED_TARGET libqrencode>=4.0.0)
+    pkg_check_modules(GSTREAMER REQUIRED IMPORTED_TARGET gstreamer-app-1.0>=1.10 gstreamer-video-1.0>=1.10)
+    if(IS_FLATPAK)
+        pkg_check_modules(GIO_UNIX REQUIRED IMPORTED_TARGET gio-unix-2.0)
+        set(PORTAL_LIBS PkgConfig::GIO_UNIX)
+    endif()
 endif()
 
 # Password strength estimation for the GUI, the CLI and the tests that compile
@@ -199,9 +216,10 @@ if(BUILD_GUI)
             PkgConfig::GTK4
             PkgConfig::ADWAITA
             PkgConfig::GDKPIXBUF
-            PkgConfig::ZBAR
+            PkgConfig::ZXING
             PkgConfig::PROTOC
-            PkgConfig::LIBQRENCODE
+            PkgConfig::GSTREAMER
+            ${PORTAL_LIBS}
             ZXCVBN::ZXCVBN
             ${COMMON_LIBS}
     )

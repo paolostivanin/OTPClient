@@ -111,6 +111,33 @@ if(BUILD_SEARCH_PROVIDER)
 endif()
 
 if(BUILD_GUI)
+    add_executable(test_webcam test_webcam.c
+            ${TEST_COMMON_SOURCES}
+            ${PROJECT_SOURCE_DIR}/src/gui/qrcode-parser.c
+            ${PROJECT_SOURCE_DIR}/src/gui/webcam-scanner.c
+            ${PROJECT_SOURCE_DIR}/src/gui/webcam-portal.c)
+    otpclient_apply_target_settings(test_webcam)
+    target_compile_definitions(test_webcam PRIVATE OTPCLIENT_TESTING)
+    target_include_directories(test_webcam PRIVATE ${PROJECT_SOURCE_DIR}/src/common ${PROJECT_SOURCE_DIR}/src/gui)
+    target_link_libraries(test_webcam PkgConfig::GTK4 PkgConfig::GDKPIXBUF PkgConfig::ZXING
+            PkgConfig::GSTREAMER ${PORTAL_LIBS} ${COMMON_LIBS})
+    add_test(NAME webcam COMMAND test_webcam)
+    set_tests_properties(webcam PROPERTIES TIMEOUT 15)
+
+    if(IS_FLATPAK)
+        add_executable(test_portals test_portals.c
+                ${PROJECT_SOURCE_DIR}/src/common/secret-schema.c
+                ${PROJECT_SOURCE_DIR}/src/gui/webcam-portal.c)
+        otpclient_apply_target_settings(test_portals)
+        target_include_directories(test_portals PRIVATE ${PROJECT_SOURCE_DIR}/src/common ${PROJECT_SOURCE_DIR}/src/gui)
+        target_link_libraries(test_portals ${PORTAL_LIBS} ${COMMON_LIBS})
+        if(ISOLATED_SESSION_READY)
+            add_test(NAME portals COMMAND ${Python3_EXECUTABLE}
+                    ${PROJECT_SOURCE_DIR}/tests/isolated-session.py --headless $<TARGET_FILE:test_portals>)
+            set_tests_properties(portals PROPERTIES TIMEOUT 25)
+        endif()
+    endif()
+
     get_target_property(REVIEW_GUI_SOURCES OTPClient SOURCES)
     list(FILTER REVIEW_GUI_SOURCES EXCLUDE REGEX "/main\\.c$")
     add_executable(test_gui_flows test_gui_flows.c ${REVIEW_GUI_SOURCES})
@@ -134,7 +161,7 @@ if(BUILD_GUI)
     endif()
     target_include_directories(test_gui_flows PRIVATE ${PROJECT_SOURCE_DIR}/src/common ${PROJECT_SOURCE_DIR}/src/gui)
     target_link_libraries(test_gui_flows PkgConfig::GTK4 PkgConfig::ADWAITA PkgConfig::GDKPIXBUF
-            PkgConfig::ZBAR PkgConfig::PROTOC PkgConfig::LIBQRENCODE ZXCVBN::ZXCVBN ${COMMON_LIBS})
+            PkgConfig::ZXING PkgConfig::PROTOC PkgConfig::GSTREAMER ${PORTAL_LIBS} ZXCVBN::ZXCVBN ${COMMON_LIBS})
     otpclient_depend_on_test_schema(test_gui_flows)
     otpclient_use_stale_schema(test_gui_flows)
     if(ENABLE_MINIMIZE_TO_TRAY)
@@ -144,7 +171,7 @@ if(BUILD_GUI)
         target_compile_definitions(test_tray_session PRIVATE OTPCLIENT_TESTING)
         target_include_directories(test_tray_session PRIVATE ${PROJECT_SOURCE_DIR}/src/common ${PROJECT_SOURCE_DIR}/src/gui)
         target_link_libraries(test_tray_session PkgConfig::GTK4 PkgConfig::ADWAITA PkgConfig::GDKPIXBUF
-                PkgConfig::ZBAR PkgConfig::PROTOC PkgConfig::LIBQRENCODE ZXCVBN::ZXCVBN ${COMMON_LIBS})
+                PkgConfig::ZXING PkgConfig::PROTOC PkgConfig::GSTREAMER ${PORTAL_LIBS} ZXCVBN::ZXCVBN ${COMMON_LIBS})
         otpclient_depend_on_test_schema(test_tray_session)
         if(ISOLATED_SESSION_READY AND TEST_XVFB)
             set(TRAY_SCENARIOS locked-auto-lock-off locked-auto-lock-on
@@ -507,8 +534,7 @@ if(BUILD_GUI)
 	target_link_libraries(test_qrcode_parser
 	        PkgConfig::GTK4
 	        PkgConfig::GDKPIXBUF
-	        PkgConfig::ZBAR
-	        PkgConfig::LIBQRENCODE
+	        PkgConfig::ZXING
 	        ${COMMON_LIBS}
 	)
     add_test(NAME qrcode_parser COMMAND test_qrcode_parser)
