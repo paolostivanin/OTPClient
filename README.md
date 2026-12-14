@@ -288,7 +288,8 @@ the distribution package is enough (`libzxing-dev`, `zxing-cpp-devel` or
 generates the QR codes it displays itself.
 
 Webcam capture needs GStreamer's base and good plugins at runtime
-(`decodebin`, `videoconvert`, `appsink`, `jpegdec` and native `v4l2src`).
+(`decodebin`, `videoconvert`, `videoscale`, `videoflip`, `appsink`, `jpegdec`
+and native `v4l2src`).
 Flatpak uses `pipewiresrc` with the portal's file descriptor. Its build also
 requires `gio-unix-2.0` and libsecret with file backend support.
 

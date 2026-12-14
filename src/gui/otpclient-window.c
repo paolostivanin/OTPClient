@@ -4338,6 +4338,29 @@ on_webcam_scan_done (GObject      *source G_GNUC_UNUSED,
     window_async_context_free (ctx);
 }
 
+/* Shows the newest camera frame, once per display frame at most. Frames the
+ * window had no time for were already replaced in the preview. */
+static gboolean
+webcam_preview_tick (GtkWidget     *picture,
+                     GdkFrameClock *clock G_GNUC_UNUSED,
+                     gpointer       user_data)
+{
+    g_autoptr (GdkTexture) frame = webcam_preview_take_frame (user_data);
+    if (frame != NULL)
+        gtk_picture_set_paintable (GTK_PICTURE (picture), GDK_PAINTABLE (frame));
+    return G_SOURCE_CONTINUE;
+}
+
+static gboolean
+visible_until_first_frame (GBinding     *binding G_GNUC_UNUSED,
+                           const GValue *paintable,
+                           GValue       *visible,
+                           gpointer      user_data G_GNUC_UNUSED)
+{
+    g_value_set_boolean (visible, g_value_get_object (paintable) == NULL);
+    return TRUE;
+}
+
 static void
 action_add_qr_webcam (GtkWidget  *widget,
                       const char *action_name,
@@ -4353,6 +4376,7 @@ action_add_qr_webcam (GtkWidget  *widget,
     }
 
     self->webcam_cancellable = g_cancellable_new ();
+    g_autoptr (WebcamPreview) preview = webcam_preview_new ();
 
     GtkWindow *dialog = GTK_WINDOW (gtk_window_new ());
     g_object_ref_sink (dialog);
@@ -4360,7 +4384,6 @@ action_add_qr_webcam (GtkWidget  *widget,
     gtk_window_set_title (dialog, _("Scan QR Code"));
     gtk_window_set_transient_for (dialog, GTK_WINDOW (self));
     gtk_window_set_modal (dialog, TRUE);
-    gtk_window_set_resizable (dialog, FALSE);
     g_signal_connect (dialog, "close-request", G_CALLBACK (on_webcam_close_request), self);
 
     GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 12);
@@ -4368,10 +4391,30 @@ action_add_qr_webcam (GtkWidget  *widget,
     gtk_widget_set_margin_bottom (box, 24);
     gtk_widget_set_margin_start (box, 24);
     gtk_widget_set_margin_end (box, 24);
+
+    /* The camera image, mirrored, to frame the code with. The window can be
+     * resized for a bigger image; a spinner stands in until the first frame. */
+    GtkWidget *picture = gtk_picture_new ();
+    gtk_picture_set_content_fit (GTK_PICTURE (picture), GTK_CONTENT_FIT_CONTAIN);
+    gtk_widget_set_size_request (picture, 480, 360);
+    gtk_widget_set_hexpand (picture, TRUE);
+    gtk_widget_set_vexpand (picture, TRUE);
+    gtk_widget_add_tick_callback (picture, webcam_preview_tick, webcam_preview_ref (preview),
+                                  (GDestroyNotify) webcam_preview_unref);
     GtkWidget *spinner = gtk_spinner_new ();
     gtk_spinner_start (GTK_SPINNER (spinner));
+    gtk_widget_set_size_request (spinner, 32, 32);
     gtk_widget_set_halign (spinner, GTK_ALIGN_CENTER);
-    gtk_box_append (GTK_BOX (box), spinner);
+    gtk_widget_set_valign (spinner, GTK_ALIGN_CENTER);
+    g_object_bind_property_full (picture, "paintable", spinner, "visible", G_BINDING_SYNC_CREATE,
+                                 visible_until_first_frame, NULL, NULL, NULL);
+    GtkWidget *view = gtk_overlay_new ();
+    gtk_widget_add_css_class (view, "card");
+    gtk_widget_set_overflow (view, GTK_OVERFLOW_HIDDEN);
+    gtk_overlay_set_child (GTK_OVERLAY (view), picture);
+    gtk_overlay_add_overlay (GTK_OVERLAY (view), spinner);
+    gtk_box_append (GTK_BOX (box), view);
+
     GtkWidget *label = gtk_label_new (_("Scanning for a QR code…"));
     gtk_box_append (GTK_BOX (box), label);
     GtkWidget *cancel = gtk_button_new_with_label (_("Cancel"));
@@ -4381,7 +4424,7 @@ action_add_qr_webcam (GtkWidget  *widget,
     gtk_window_set_child (dialog, box);
     gtk_window_present (dialog);
 
-    webcam_scan_qrcode_async (self->webcam_cancellable, on_webcam_scan_done,
+    webcam_scan_qrcode_async (preview, self->webcam_cancellable, on_webcam_scan_done,
                               window_async_context_new (self));
 }
 

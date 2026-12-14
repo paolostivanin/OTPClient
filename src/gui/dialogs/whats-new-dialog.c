@@ -117,8 +117,9 @@ static const PageInfo whats_new_pages[] = {
     {
         "camera-web-symbolic",
         N_("Scanning QR Codes"),
-        N_("The new scanner can read QR codes held at an angle to your "
-           "webcam, including Google Authenticator transfer codes.\n\n"
+        N_("The new scanner shows what your webcam sees, so you can frame "
+           "the code. It reads QR codes held at an angle to the camera, "
+           "including Google Authenticator transfer codes.\n\n"
            "If you already have an image, use “Scan QR from File” or "
            "“Scan QR from Clipboard”. Both work with transparent backgrounds.")
     },

@@ -100,7 +100,7 @@
         <p>OTPClient 5.5.0 improves QR scanning and reduces the permissions the Flatpak needs. Existing databases open without conversion.</p>
         <p>Before updating the Flatpak, make sure you know each database password. The new version cannot read passwords saved in the system keyring. To save them again, leave “Use Secret Service” enabled and unlock each database once with its existing password.</p>
         <ul>
-          <li>The new QR scanner reads codes held at an angle to the webcam and supports images with transparent backgrounds from files and the clipboard. You can still scan Google Authenticator transfer codes and display QR codes for existing tokens.</li>
+          <li>The new QR scanner shows the camera image while it scans and reads codes held at an angle to the webcam. It also supports images with transparent backgrounds from files and the clipboard. You can still scan Google Authenticator transfer codes and display QR codes for existing tokens.</li>
           <li>Flatpak asks for webcam access through the Camera portal when you start a scan. If access is unavailable, you can import a QR image from a file or the clipboard.</li>
           <li>In Flatpak, the app, CLI and desktop search share an encrypted password store protected by the Secret portal. Existing system keyring entries stay intact.</li>
           <li>Flatpak uses the Inhibit portal to detect screen locks. On desktops that do not report them, Auto-Lock still works after inactivity.</li>
