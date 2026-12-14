@@ -261,7 +261,8 @@ versions, and [private vulnerability reporting](SECURITY.md#reporting-a-vulnerab
 ### Requirements
 
 Install a C11 compiler, CMake **3.25 or newer**, pkg-config, a build tool such as
-Make or Ninja, and the development packages for these libraries:
+Make or Ninja, and the development packages for these libraries. The GUI also
+needs a C++17 compiler:
 
 | Name                                                | Min Version |
 |-----------------------------------------------------|-------------|
@@ -273,7 +274,7 @@ Make or Ninja, and the development packages for these libraries:
 | jansson                                             | 2.13        |
 | libgcrypt                                           | 1.10.1      |
 | [libcotp](https://github.com/paolostivanin/libcotp) | 4.0.0       |
-| [ZXing-C++](https://github.com/zxing-cpp/zxing-cpp) with C API | 3.0.0 |
+| [ZXing-C++](https://github.com/zxing-cpp/zxing-cpp) | 2.2.1       |
 | GStreamer (app and video)                           | 1.10        |
 | protobuf-c                                          | 1.3.0       |
 | uuid                                                | 2.30        |
@@ -281,10 +282,10 @@ Make or Ninja, and the development packages for these libraries:
 | [zxcvbn-c](https://github.com/tsyrogit/zxcvbn-c)    | 2.5         |
 
 GTK, libadwaita, gdk-pixbuf, ZXing, GStreamer and protobuf-c are required
-only when `BUILD_GUI=ON`. ZXing needs its C API (`ZXing/ZXingC.h`) and both
-QR reading and writing enabled. If your distribution lacks these, see the
-[CI setup](.ci/install_deps.sh). It uses the official ZXing release archive,
-which includes the Zint writer sources.
+only when `BUILD_GUI=ON`. OTPClient reads QR codes through ZXing's C++ API, so
+the distribution package is enough (`libzxing-dev`, `zxing-cpp-devel` or
+`zxing-cpp`); neither its C API nor its writers are needed. OTPClient
+generates the QR codes it displays itself.
 
 Webcam capture needs GStreamer's base and good plugins at runtime
 (`decodebin`, `videoconvert`, `appsink`, `jpegdec` and native `v4l2src`).

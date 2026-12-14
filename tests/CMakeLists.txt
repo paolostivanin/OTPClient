@@ -114,12 +114,13 @@ if(BUILD_GUI)
     add_executable(test_webcam test_webcam.c
             ${TEST_COMMON_SOURCES}
             ${PROJECT_SOURCE_DIR}/src/gui/qrcode-parser.c
+            ${PROJECT_SOURCE_DIR}/src/gui/qr-encoder.c
             ${PROJECT_SOURCE_DIR}/src/gui/webcam-scanner.c
             ${PROJECT_SOURCE_DIR}/src/gui/webcam-portal.c)
     otpclient_apply_target_settings(test_webcam)
     target_compile_definitions(test_webcam PRIVATE OTPCLIENT_TESTING)
     target_include_directories(test_webcam PRIVATE ${PROJECT_SOURCE_DIR}/src/common ${PROJECT_SOURCE_DIR}/src/gui)
-    target_link_libraries(test_webcam PkgConfig::GTK4 PkgConfig::GDKPIXBUF PkgConfig::ZXING
+    target_link_libraries(test_webcam PkgConfig::GTK4 PkgConfig::GDKPIXBUF otpclient-zxing
             PkgConfig::GSTREAMER ${PORTAL_LIBS} ${COMMON_LIBS})
     add_test(NAME webcam COMMAND test_webcam)
     set_tests_properties(webcam PROPERTIES TIMEOUT 15)
@@ -161,7 +162,7 @@ if(BUILD_GUI)
     endif()
     target_include_directories(test_gui_flows PRIVATE ${PROJECT_SOURCE_DIR}/src/common ${PROJECT_SOURCE_DIR}/src/gui)
     target_link_libraries(test_gui_flows PkgConfig::GTK4 PkgConfig::ADWAITA PkgConfig::GDKPIXBUF
-            PkgConfig::ZXING PkgConfig::PROTOC PkgConfig::GSTREAMER ${PORTAL_LIBS} ZXCVBN::ZXCVBN ${COMMON_LIBS})
+            otpclient-zxing PkgConfig::PROTOC PkgConfig::GSTREAMER ${PORTAL_LIBS} ZXCVBN::ZXCVBN ${COMMON_LIBS})
     otpclient_depend_on_test_schema(test_gui_flows)
     otpclient_use_stale_schema(test_gui_flows)
     if(ENABLE_MINIMIZE_TO_TRAY)
@@ -171,7 +172,7 @@ if(BUILD_GUI)
         target_compile_definitions(test_tray_session PRIVATE OTPCLIENT_TESTING)
         target_include_directories(test_tray_session PRIVATE ${PROJECT_SOURCE_DIR}/src/common ${PROJECT_SOURCE_DIR}/src/gui)
         target_link_libraries(test_tray_session PkgConfig::GTK4 PkgConfig::ADWAITA PkgConfig::GDKPIXBUF
-                PkgConfig::ZXING PkgConfig::PROTOC PkgConfig::GSTREAMER ${PORTAL_LIBS} ZXCVBN::ZXCVBN ${COMMON_LIBS})
+                otpclient-zxing PkgConfig::PROTOC PkgConfig::GSTREAMER ${PORTAL_LIBS} ZXCVBN::ZXCVBN ${COMMON_LIBS})
         otpclient_depend_on_test_schema(test_tray_session)
         if(ISOLATED_SESSION_READY AND TEST_XVFB)
             set(TRAY_SCENARIOS locked-auto-lock-off locked-auto-lock-on
@@ -524,9 +525,11 @@ if(BUILD_GUI)
     add_executable(test_qrcode_parser
             test_qrcode_parser.c
             ${PROJECT_SOURCE_DIR}/src/gui/qrcode-parser.c
+            ${PROJECT_SOURCE_DIR}/src/gui/qr-encoder.c
             ${PROJECT_SOURCE_DIR}/src/common/gquarks.c
     )
     otpclient_apply_target_settings(test_qrcode_parser)
+    target_compile_definitions(test_qrcode_parser PRIVATE OTPCLIENT_TESTING)
     target_include_directories(test_qrcode_parser PRIVATE
             ${PROJECT_SOURCE_DIR}/src/common
             ${PROJECT_SOURCE_DIR}/src/gui
@@ -534,7 +537,7 @@ if(BUILD_GUI)
 	target_link_libraries(test_qrcode_parser
 	        PkgConfig::GTK4
 	        PkgConfig::GDKPIXBUF
-	        PkgConfig::ZXING
+	        otpclient-zxing
 	        ${COMMON_LIBS}
 	)
     add_test(NAME qrcode_parser COMMAND test_qrcode_parser)

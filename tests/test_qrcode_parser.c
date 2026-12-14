@@ -4,6 +4,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "qrcode-parser.h"
+#include "qr-encoder.h"
 #include "gquarks.h"
 
 static gchar *
@@ -108,8 +109,8 @@ test_valid_texture_qr (void)
     assert_texture_decodes (texture, payload);
 }
 
-/* Fixed QR matrices from the previous encoder (level M, bit 0 at the left).
- * Keep the reader tests independent of the writer used by the app. */
+/* Fixed QR matrices from libqrencode, the encoder before 5.5.0 (level M,
+ * bit 0 at the left), so the reader tests do not depend on our encoder. */
 static gchar *
 read_qr_fixture (const guint32 *rows, int modules, gboolean angled, GError **error)
 {
@@ -191,6 +192,174 @@ test_generated_qr (void)
     g_assert_null (qrcode_generate_texture (""));
     g_autofree gchar *oversized = g_strnfill (10000, 'A');
     g_assert_null (qrcode_generate_texture (oversized));
+}
+
+/* Byte capacity at error correction level M for versions 1 to 40
+ * (ISO/IEC 18004 Table 7). */
+static const guint byte_capacity_m[41] = {
+    0, 14, 26, 42, 62, 84, 106, 122, 152, 180, 213, 251, 287, 331, 362, 412,
+    450, 504, 560, 624, 666, 711, 779, 857, 911, 997, 1059, 1125, 1190, 1264,
+    1370, 1452, 1538, 1628, 1722, 1809, 1911, 1989, 2099, 2213, 2331
+};
+
+/* Level M format information for masks 0 to 7, after the 0x5412 XOR. */
+static const guint format_m[8] = {
+    0x5412, 0x5125, 0x5e7c, 0x5b4b, 0x45f9, 0x40ce, 0x4f97, 0x4aa0
+};
+
+/* Renders a module matrix inside a four-module quiet zone and reads it. */
+static gchar *
+decode_modules (const guint8 *modules, guint side, GError **error)
+{
+    const guint scale = 4, quiet = 4;
+    const guint width = (side + 2 * quiet) * scale;
+    g_autofree guchar *gray = g_malloc ((gsize) width * width);
+    memset (gray, 255, (gsize) width * width);
+    for (guint y = 0; y < side; y++)
+        for (guint x = 0; x < side; x++)
+            if (modules[y * side + x])
+                for (guint row = 0; row < scale; row++)
+                    memset (gray + ((gsize) (quiet + y) * scale + row) * width + (quiet + x) * scale, 0, scale);
+    return qrcode_parse_grayscale (gray, (gsize) width * width, width, width, width, error);
+}
+
+static gchar *
+make_payload (gsize length)
+{
+    static const gchar alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789:/?=&%";
+    gchar *payload = g_malloc (length + 1);
+    for (gsize i = 0; i < length; i++)
+        payload[i] = alphabet[(i * 7) % (sizeof alphabet - 1)];
+    payload[length] = '\0';
+    return payload;
+}
+
+/* Format information in the order a reader takes it, most significant bit
+ * first: the copy around the top-left finder, or the split one. */
+static guint
+read_format (const guint8 *m, guint side, gboolean split)
+{
+    guint bits = 0;
+    if (!split) {
+        for (guint x = 0; x < 6; x++)
+            bits = bits << 1 | m[8 * side + x];
+        bits = bits << 1 | m[8 * side + 7];
+        bits = bits << 1 | m[8 * side + 8];
+        bits = bits << 1 | m[7 * side + 8];
+        for (gint y = 5; y >= 0; y--)
+            bits = bits << 1 | m[(guint) y * side + 8];
+    } else {
+        for (guint y = side - 1; y >= side - 7; y--)
+            bits = bits << 1 | m[y * side + 8];
+        for (guint x = side - 8; x < side; x++)
+            bits = bits << 1 | m[8 * side + x];
+    }
+    return bits;
+}
+
+/* Each version holds exactly its level M byte capacity: the largest payload
+ * reads back, and one more byte moves to the next version. */
+static void
+test_encoder_versions (void)
+{
+    g_autofree guint8 *modules = g_malloc (QR_ENCODER_MAX_MODULES);
+    for (guint version = 1; version <= 40; version++) {
+        const gsize fit = byte_capacity_m[version];
+        g_autofree gchar *payload = make_payload (fit + 1);
+        const guint side = qr_encode_bytes ((const guint8 *) payload, fit, modules);
+        g_assert_cmpuint (side, ==, 17 + 4 * version);
+        g_autoptr (GError) error = NULL;
+        g_autofree gchar *decoded = decode_modules (modules, side, &error);
+        g_assert_no_error (error);
+        g_assert_cmpmem (decoded, strlen (decoded), payload, fit);
+        g_assert_cmpuint (qr_encode_bytes ((const guint8 *) payload, fit + 1, modules), ==,
+                          version < 40 ? side + 4 : 0);
+    }
+}
+
+/* Every mask pattern reads back, with both format copies naming it. */
+static void
+test_encoder_masks (void)
+{
+    const gchar *payload = "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example";
+    g_autofree guint8 *modules = g_malloc (QR_ENCODER_MAX_MODULES);
+    for (guint mask = 0; mask < 8; mask++) {
+        const guint side = qr_encode_bytes_with_mask ((const guint8 *) payload, strlen (payload), mask, modules);
+        g_assert_cmpuint (side, >, 0);
+        g_assert_cmphex (read_format (modules, side, FALSE), ==, format_m[mask]);
+        g_assert_cmphex (read_format (modules, side, TRUE), ==, format_m[mask]);
+        g_assert_cmpuint (modules[(side - 8) * side + 8], ==, 1);
+        g_autoptr (GError) error = NULL;
+        g_autofree gchar *decoded = decode_modules (modules, side, &error);
+        g_assert_no_error (error);
+        g_assert_cmpstr (decoded, ==, payload);
+    }
+}
+
+typedef struct {
+    const gchar *payload;
+    guint mask;
+    guint auto_mask;
+    guint side;
+    guint64 rows[49];
+} ReferenceSymbol;
+
+/* Matrices from an independent encoder (Nayuki's qrcodegen 1.8.0, one byte
+ * segment, level M), one row per entry with bit 0 at the left. The reader
+ * corrects errors, so a round trip alone would hide small mistakes in
+ * placement or error correction. The third symbol has version information.
+ * segno is no reference here: it pads byte-aligned streams with an extra
+ * zero byte before the 0xEC/0x11 pad codewords. */
+static const ReferenceSymbol reference_symbols[] = {
+    { "OTPClient", 5, 4, 21, {
+        0x1fc07f, 0x105341, 0x17575d, 0x17575d, 0x17505d, 0x104a41, 0x1fd57f,
+        0x700, 0xe6b41, 0x1e3d26, 0xc55d0, 0x1ebda6, 0x51a7c, 0x53300,
+        0xc0e7f, 0x1fc641, 0x158e5d, 0x5785d, 0x193a5d, 0x67841, 0x9177f } },
+    { "otpauth://totp/test?secret=JBSWY3DPEHPK3PXP", 2, 6, 33, {
+        0x1fcfdd87f, 0x105349a41, 0x17468455d, 0x17524815d, 0x17471d95d,
+        0x105a83d41, 0x1fd55557f, 0xb94100, 0x7c9a547d, 0x6e9fee2a,
+        0xcc52fb6a, 0x1fe9e29a8, 0x29f94ce9, 0x1e704bb03, 0xcd57fce1,
+        0x1ed609803, 0x1f9528e69, 0x1c4e9e507, 0x4925a0d7, 0xe671fe27,
+        0x102242e76, 0x14271e123, 0xcf6e554d, 0x1ff3d530d, 0x15fdb1f6d,
+        0xd19e6d00, 0xf5d2d27f, 0x1f18ff341, 0xbf71ed5d, 0x170a4b95d,
+        0x64f1d95d, 0x61e0f441, 0xc1d3bf7f } },
+    { "otpauth://totp/Example%20Corp:alice%40example.com?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+      "&issuer=Example%20Corp&algorithm=SHA256&digits=8", 7, 6, 49, {
+        0x1fd37c37d3e7f, 0x105e3c1399c41, 0x1758641ce1a5d, 0x17480074d845d,
+        0x1741b47c4585d, 0x10454544f6741, 0x1fd555555557f, 0x76bc7cde00,
+        0xb709ff0cd69, 0x1081189a15518, 0x1e835e0f0d75c, 0x9be2b41af897,
+        0x1fcbbff9ab459, 0x101b402e6ba05, 0x122a389e84c59, 0x11dbf612f1ea6,
+        0xf55bc52a8cc0, 0x11a7007f62da0, 0x1d0b950631365, 0x159bb89cb7081,
+        0x12c145b038d4e, 0x6099aa208a99, 0x19fbda7cc23f9, 0x19111a46f3914,
+        0x115ffbd4dd15c, 0x1b1051c443f1b, 0x17f735fcbebf5, 0xa3bbf8c2fab7,
+        0x16b774ff9295e, 0x13241b662231b, 0x1957315a2127b, 0x4c9dde98320c,
+        0x8b5aac308444, 0x1a2b8da8aa41f, 0x19c1d5c5e1af0, 0x1712143c048d,
+        0x8f379f716272, 0x682cb22e4425, 0x16ff889a31362, 0x19658ec8c568e,
+        0x15f196fc87147, 0x1b1db147fdf00, 0x135b2b55bce7f, 0xd1d5bc6fb741,
+        0x15f96dfea205d, 0xf6080d8bdd5d, 0x34dc0395865d, 0x125e017bea41,
+        0x1b6f7f46cff7f } },
+};
+
+static void
+test_encoder_reference (void)
+{
+    g_autofree guint8 *modules = g_malloc (QR_ENCODER_MAX_MODULES);
+    for (gsize i = 0; i < G_N_ELEMENTS (reference_symbols); i++) {
+        const ReferenceSymbol *ref = &reference_symbols[i];
+        const gsize length = strlen (ref->payload);
+        guint side = qr_encode_bytes_with_mask ((const guint8 *) ref->payload, length, ref->mask, modules);
+        g_assert_cmpuint (side, ==, ref->side);
+        for (guint y = 0; y < side; y++) {
+            guint64 row = 0;
+            for (guint x = 0; x < side; x++)
+                row |= (guint64) modules[y * side + x] << x;
+            g_assert_cmphex (row, ==, ref->rows[y]);
+        }
+        /* The lowest-penalty mask is the one qrcodegen picks too. */
+        side = qr_encode_bytes ((const guint8 *) ref->payload, length, modules);
+        g_assert_cmpuint (side, ==, ref->side);
+        g_assert_cmphex (read_format (modules, side, FALSE), ==, format_m[ref->auto_mask]);
+    }
 }
 
 static void
@@ -399,6 +568,9 @@ main (int argc, char **argv)
     g_test_add_func ("/qrcode/legacy-angled", test_legacy_qr);
     g_test_add_func ("/qrcode/embedded-nul", test_embedded_nul_rejected);
     g_test_add_func ("/qrcode/generate", test_generated_qr);
+    g_test_add_func ("/qrcode/encoder-versions", test_encoder_versions);
+    g_test_add_func ("/qrcode/encoder-masks", test_encoder_masks);
+    g_test_add_func ("/qrcode/encoder-reference", test_encoder_reference);
     g_test_add_func ("/qrcode/transparent-texture", test_transparent_texture_qr);
     g_test_add_func ("/qrcode/coloured-texture", test_coloured_texture_qr);
     g_test_add_func ("/qrcode/transparent-png", test_transparent_png_qr);

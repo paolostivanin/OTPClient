@@ -1,23 +1,26 @@
 #define _DEFAULT_SOURCE
 #include <glib/gi18n.h>
+#include <stdlib.h>
 #include <string.h>
-#include <ZXing/ZXingC.h>
 #include <gdk-pixbuf/gdk-pixbuf.h>
 #include "qrcode-parser.h"
+#include "qr-decoder.h"
+#include "qr-encoder.h"
 #include "gquarks.h"
 
-G_DEFINE_AUTOPTR_CLEANUP_FUNC (ZXing_ImageView, ZXing_ImageView_delete)
-G_DEFINE_AUTOPTR_CLEANUP_FUNC (ZXing_ReaderOptions, ZXing_ReaderOptions_delete)
-G_DEFINE_AUTOPTR_CLEANUP_FUNC (ZXing_Barcodes, ZXing_Barcodes_delete)
-G_DEFINE_AUTOPTR_CLEANUP_FUNC (ZXing_CreatorOptions, ZXing_CreatorOptions_delete)
-G_DEFINE_AUTOPTR_CLEANUP_FUNC (ZXing_Barcode, ZXing_Barcode_delete)
-G_DEFINE_AUTOPTR_CLEANUP_FUNC (ZXing_WriterOptions, ZXing_WriterOptions_delete)
-G_DEFINE_AUTOPTR_CLEANUP_FUNC (ZXing_Image, ZXing_Image_delete)
+/* The rendered code holds the token secret. Wipe it once GTK releases the
+ * texture, as the decode paths do with their buffers. */
+typedef struct {
+    gsize size;
+    guchar pixels[];
+} QrPixels;
 
 static void
-free_qr_image (gpointer data)
+qr_pixels_free (gpointer data)
 {
-    ZXing_Image_delete (data);
+    QrPixels *image = data;
+    explicit_bzero (image->pixels, image->size);
+    g_free (image);
 }
 
 GdkTexture *
@@ -25,37 +28,34 @@ qrcode_generate_texture (const gchar *payload)
 {
     if (payload == NULL || *payload == '\0')
         return NULL;
-    gsize length = strlen (payload);
-    if (length > G_MAXINT)
-        return NULL;
 
-    g_autoptr (ZXing_CreatorOptions) creator = ZXing_CreatorOptions_new (ZXing_BarcodeFormat_QRCode);
-    g_autoptr (ZXing_WriterOptions) writer = ZXing_WriterOptions_new ();
-    if (creator == NULL || writer == NULL)
-        return NULL;
-
-    ZXing_CreatorOptions_setOptions (creator, "{\"ecLevel\":\"M\"}");
-    g_autoptr (ZXing_Barcode) code = ZXing_CreateBarcodeFromBytes (payload, length, creator);
-    if (code == NULL || !ZXing_Barcode_isValid (code))
-        return NULL;
-
-    ZXing_WriterOptions_setScale (writer, 8);
-    ZXing_WriterOptions_setAddQuietZones (writer, TRUE);
-    g_autoptr (ZXing_Image) image = ZXing_WriteBarcodeToImage (code, writer);
-    if (image == NULL || ZXing_Image_format (image) != ZXing_ImageFormat_Lum)
-        return NULL;
-
-    /* The texture keeps the packed grayscale image alive until the dialog
-     * releases it. No intermediate RGBA copy of the secret is needed. */
-    gint width = ZXing_Image_width (image);
-    gint height = ZXing_Image_height (image);
-    const guchar *pixels = ZXing_Image_data (image);
-    if (pixels == NULL || width <= 0 || height <= 0 ||
-        width > MAX_QR_IMAGE_DIM || height > MAX_QR_IMAGE_DIM)
-        return NULL;
-    g_autoptr (GBytes) bytes = g_bytes_new_with_free_func (
-        pixels, (gsize) width * height, free_qr_image, g_steal_pointer (&image));
-    return gdk_memory_texture_new (width, height, GDK_MEMORY_G8, bytes, width);
+    guint8 *modules = g_malloc (QR_ENCODER_MAX_MODULES);
+    const guint side = qr_encode_bytes ((const guint8 *) payload, strlen (payload), modules);
+    GdkTexture *texture = NULL;
+    if (side > 0) {
+        /* Eight pixels per module inside the four-module quiet zone the
+         * standard asks for. 177 modules make 1480 pixels at most. */
+        const gsize scale = 8, quiet = 4;
+        const gsize width = (side + 2 * quiet) * scale;
+        QrPixels *image = g_malloc (sizeof (QrPixels) + width * width);
+        image->size = width * width;
+        memset (image->pixels, 0xff, image->size);
+        for (guint y = 0; y < side; y++) {
+            for (guint x = 0; x < side; x++) {
+                if (!modules[(gsize) y * side + x])
+                    continue;
+                guchar *block = image->pixels + ((quiet + y) * scale) * width + (quiet + x) * scale;
+                for (gsize row = 0; row < scale; row++)
+                    memset (block + row * width, 0x00, scale);
+            }
+        }
+        g_autoptr (GBytes) bytes = g_bytes_new_with_free_func (image->pixels, image->size,
+                                                                qr_pixels_free, image);
+        texture = gdk_memory_texture_new ((int) width, (int) width, GDK_MEMORY_G8, bytes, width);
+    }
+    explicit_bzero (modules, QR_ENCODER_MAX_MODULES);
+    g_free (modules);
+    return texture;
 }
 
 static gboolean
@@ -115,46 +115,28 @@ qrcode_parse_grayscale (const guchar *gray,
         return NULL;
     }
 
-    /* ZXing borrows the frame and accepts row padding directly. Use raw
-     * bytes to preserve URI escaping and reject embedded NULs. */
-    g_autoptr (ZXing_ImageView) image = ZXing_ImageView_new (
-        gray, width, height, ZXing_ImageFormat_Lum, stride, 1);
-    g_autoptr (ZXing_ReaderOptions) options = ZXing_ReaderOptions_new ();
-    if (image == NULL || options == NULL) {
+    guchar *bytes = NULL;
+    gsize length = 0;
+    QrDecoderResult result = qr_decoder_read_luma (gray, (int) width, (int) height, (int) stride,
+                                                   &bytes, &length);
+    if (result == QR_DECODER_ERROR) {
         g_set_error_literal (error, generic_error_gquark (), GENERIC_ERRCODE,
                              _("Failed to initialize the QR reader"));
         return NULL;
     }
-
-    const ZXing_BarcodeFormat format = ZXing_BarcodeFormat_QRCode;
-    ZXing_ReaderOptions_setFormats (options, &format, 1);
-    ZXing_ReaderOptions_setMaxNumberOfSymbols (options, 1);
-    g_autoptr (ZXing_Barcodes) codes = ZXing_ReadBarcodes (image, options);
-#if ZXING_VERSION_MAJOR == 3 && ZXING_VERSION_MINOR == 0
-    /* Colored modules aligned with the local threshold grid can leave
-     * every block uniform. ZXing 3.1 added its own global fallback. */
-    if (codes != NULL && ZXing_Barcodes_size (codes) == 0) {
-        g_clear_pointer (&codes, ZXing_Barcodes_delete);
-        ZXing_ReaderOptions_setBinarizer (options, ZXing_Binarizer_GlobalHistogram);
-        codes = ZXing_ReadBarcodes (image, options);
-    }
-#endif
-    const ZXing_Barcode *code = codes != NULL ? ZXing_Barcodes_at (codes, 0) : NULL;
-    if (code == NULL || !ZXing_Barcode_isValid (code)) {
+    if (result != QR_DECODER_OK) {
         g_set_error_literal (error, generic_error_gquark (), GENERIC_ERRCODE,
                              _("No QR code found in the image"));
         return NULL;
     }
 
-    gint length = 0;
-    guchar *bytes = ZXing_Barcode_bytes (code, &length);
+    /* Raw bytes keep URI escaping intact. A length-bounded UTF-8 check also
+     * rejects embedded NULs, which would otherwise truncate the URI. */
     gchar *uri = NULL;
-    if (bytes != NULL && length > 0) {
-        if (g_utf8_validate ((const gchar *) bytes, length, NULL))
-            uri = g_strndup ((const gchar *) bytes, length);
-        explicit_bzero (bytes, length);
-    }
-    ZXing_free (bytes);
+    if (length <= G_MAXSSIZE && g_utf8_validate ((const gchar *) bytes, (gssize) length, NULL))
+        uri = g_strndup ((const gchar *) bytes, length);
+    explicit_bzero (bytes, length);
+    free (bytes);
     if (uri == NULL)
         g_set_error_literal (error, generic_error_gquark (), GENERIC_ERRCODE,
                              _("The QR code does not contain valid text"));

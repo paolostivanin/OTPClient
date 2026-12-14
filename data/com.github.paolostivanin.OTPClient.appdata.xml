@@ -104,7 +104,7 @@
           <li>Flatpak asks for webcam access through the Camera portal when you start a scan. If access is unavailable, you can import a QR image from a file or the clipboard.</li>
           <li>In Flatpak, the app, CLI and desktop search share an encrypted password store protected by the Secret portal. Existing system keyring entries stay intact.</li>
           <li>Flatpak uses the Inhibit portal to detect screen locks. On desktops that do not report them, Auto-Lock still works after inactivity.</li>
-          <li>Building the GUI now requires GTK 4.12 or newer, ZXing-C++ 3.0 or newer with its C API and QR reading and writing enabled, and GStreamer 1.10 or newer. These builds no longer use ZBar or libqrencode.</li>
+          <li>Building the GUI now requires GTK 4.12 or newer, ZXing-C++ 2.2.1 or newer, GStreamer 1.10 or newer and a C++17 compiler. These builds no longer use ZBar or libqrencode; OTPClient generates the QR codes it displays itself.</li>
         </ul>
       </description>
     </release>

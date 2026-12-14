@@ -39,15 +39,15 @@ after this change and can be removed from the Flathub checkout.
 -  - name: qrencode
 +  - name: zxing-cpp
      buildsystem: cmake-ninja
-+    # Build only the QR reader and writer. The release includes the Zint sources.
++    # Build only the QR reader; OTPClient generates the QR codes it shows.
      config-opts:
        - -DCMAKE_BUILD_TYPE=RelWithDebInfo
 -      - -DBUILD_SHARED_LIBS=TRUE
 +      - -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON
 +      - -DBUILD_SHARED_LIBS=ON
-+      - -DZXING_C_API=ON
-+      - -DZXING_WRITERS=ON
-+      - -DZXING_USE_BUNDLED_ZINT=ON
++      - -DZXING_READERS=ON
++      - -DZXING_WRITERS=OFF
++      - -DZXING_C_API=OFF
 +      - -DZXING_EXAMPLES=OFF
 +      - -DZXING_ENABLE_1D=OFF
 +      - -DZXING_ENABLE_AZTEC=OFF
