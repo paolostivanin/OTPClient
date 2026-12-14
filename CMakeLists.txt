@@ -187,7 +187,8 @@ endif()
 # every common source. The search provider never sets a password, so it does
 # not link it. zxcvbn-c ships no pkg-config file.
 if(BUILD_GUI OR BUILD_CLI OR BUILD_TESTING)
-    find_path(ZXCVBN_INCLUDE_DIR zxcvbn.h)
+    # Fedora installs the header in include/zxcvbn, the others in include.
+    find_path(ZXCVBN_INCLUDE_DIR zxcvbn.h PATH_SUFFIXES zxcvbn)
     find_library(ZXCVBN_LIBRARY zxcvbn)
     if(NOT ZXCVBN_INCLUDE_DIR OR NOT ZXCVBN_LIBRARY)
         message(FATAL_ERROR "zxcvbn-c was not found (zxcvbn.h and libzxcvbn). Install "
